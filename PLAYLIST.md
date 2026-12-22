@@ -390,6 +390,9 @@ from TMDb releases versus the local Plex library, starting at each show's collec
 start rather than the rotation cursor — so aired episodes already passed in an earlier
 cycle are still listed when their file is missing. Watched episodes are excluded from
 that list: a viewed item whose file was later retired is not offered for download again.
+Set `downloadSearchUrl` in the private config to turn each entry into a search link;
+`{query}` becomes the show and episode, such as `timberlake s01e04`. Leave it empty for
+plain text.
 If an episode was watched where Plex cannot see it (for example on another device, before
 its file was retired), add a durable override to the private config so the generator keeps
 it out of the checklist:

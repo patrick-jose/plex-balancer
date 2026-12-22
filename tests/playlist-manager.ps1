@@ -756,6 +756,12 @@ try {
     Assert-True 'download list counts episodes and shows' ($dlText -match '3 episodes across 2 shows')
     Assert-True 'download list points at the detail archive' ($dlText -match 'LIBRARY-MISSING-DETAILS\.md')
     Assert-True 'download list says watched episodes are excluded' ($dlText -match 'Watched episodes are excluded\.')
+    $searchTemplate = 'https://example.com/?q={query}&x=a%20b'
+    Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems $dlItems -SearchUrl $searchTemplate
+    Assert-True 'download list links each episode to its search' ([IO.File]::ReadAllText($downloadTmp).Contains('- [ ] [Alpha Show - S01E04](https://example.com/?q=alpha%20show%20s01e04&x=a%20b)'))
+    Assert-Equal 'search link drops punctuation' (Get-PlaylistSearchUrl $searchTemplate "Penn & Teller: Widow's (US)" 11 6) 'https://example.com/?q=penn%20teller%20widows%20us%20s11e06&x=a%20b'
+    Assert-Equal 'search link drops accents' (Get-PlaylistSearchUrl $searchTemplate ('Ver' + [char]0xF4 + 'nica') 3 4) 'https://example.com/?q=veronica%20s03e04&x=a%20b'
+    Assert-Equal 'no search link without a configured address' (Get-PlaylistSearchUrl '' 'Show' 1 1) ''
     Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems @()
     Assert-True 'empty download list says nothing to download' ([IO.File]::ReadAllText($downloadTmp) -match 'Nothing to download\.')
 }

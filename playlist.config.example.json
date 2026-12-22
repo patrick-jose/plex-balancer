@@ -9,6 +9,7 @@
     "cadenceBackfill":  true,
     "missingMediaLedgerPath":  "LIBRARY-MISSING-DETAILS.md",
     "downloadListPath":  "LIBRARY-MISSING.md",
+    "downloadSearchUrl":  "https://example.com/search?q={query}",
     "randomSeed":  20261024,
     "replacements":  [
 

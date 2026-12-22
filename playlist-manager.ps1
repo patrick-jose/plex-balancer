@@ -622,7 +622,8 @@ try {
     if (-not $RecoverOnly) {
         $downloadSetting = [string](Get-PlaylistProp $script:PlaylistCfg 'downloadListPath' 'LIBRARY-MISSING.md')
         $downloadPath = if ([IO.Path]::IsPathRooted($downloadSetting)) { $downloadSetting } else { Join-Path $PSScriptRoot $downloadSetting }
-        Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems
+        Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems `
+            -SearchUrl ([string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' ''))
     }
 
     if ($RecoverOnly -and -not $state) { throw 'Recovery requires an initialized intended queue. Run a preview/initial apply first.' }

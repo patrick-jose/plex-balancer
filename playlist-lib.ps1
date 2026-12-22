@@ -224,8 +224,18 @@ function Get-PlaylistDestroyedMedia {
     return @($found.Values | Sort-Object Show, Season, Episode)
 }
 
+function Get-PlaylistSearchUrl {
+    # Release names have no accents or punctuation, so search on plain words only.
+    param([string]$Template, [string]$Show, [int]$Season, [int]$Episode)
+    if (-not $Template -or -not $Template.Contains('{query}')) { return '' }
+    $plain = $Show.Normalize([Text.NormalizationForm]::FormD) -replace '\p{M}', '' -replace "['\u2019]", ''
+    $plain = ($plain -replace '[^\p{L}\p{Nd}]+', ' ').Trim().ToLowerInvariant()
+    $query = '{0} s{1:00}e{2:00}' -f $plain, $Season, $Episode
+    return $Template.Replace('{query}', [uri]::EscapeDataString($query))
+}
+
 function Write-PlaylistDownloadList {
-    param([string]$Path, [object[]]$DownloadItems = @())
+    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '')
     $items = @($DownloadItems | Sort-Object Show, Season, Episode)
     $lines = @('# To download', '')
     if ($items.Count) {
@@ -237,7 +247,10 @@ function Write-PlaylistDownloadList {
         foreach ($item in $items) {
             $episode = 'S{0:00}E{1:00}' -f [int]$item.Season, [int]$item.Episode
             $airDate = if ($item.AirDate) { " (aired $($item.AirDate))" } else { '' }
-            $lines += "- [ ] $($item.Show) - $episode$airDate"
+            $label = "$($item.Show) - $episode"
+            $url = Get-PlaylistSearchUrl -Template $SearchUrl -Show $item.Show -Season $item.Season -Episode $item.Episode
+            if ($url) { $label = "[$label]($url)" }
+            $lines += "- [ ] $label$airDate"
         }
     }
     else { $lines += 'Nothing to download.', '' }
