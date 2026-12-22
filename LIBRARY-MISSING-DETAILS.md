@@ -5,7 +5,7 @@ playlist-gap note about media that was missing from the local Plex library. For 
 "what do I download" checklist, open `LIBRARY-MISSING.md` instead — the manager regenerates
 that file from TMDb plus the local library on every run.
 
-- **Last updated:** 2026-11-19 12:07 -03:00
+- **Last updated:** 2026-12-22 19:50 -03:00
 - **Source of truth:** Plex library `http://127.0.0.1:32400` (show leaves + file existence), `playlist-data/notifications.json` (TMDb release check), `logs/moves-*.jsonl` (balancer move outcomes).
 - **Companion:** `INCIDENT-move-failed-missing-files.md` (why files vanish after `move_failed`).
 
@@ -132,7 +132,9 @@ These left holes in the managed playlist but TMDb did not flag them as "released
 <!-- playlist-manager:missing:start -->
 ## Auto-tracked missing media
 
-_None._
+| Show | Episode | Missing since | Last checked | Saved slot | Reason |
+| --- | --- | --- | --- | --- | --- |
+| Lanterns | S01E04 The Weenie | 2026-12-18T08:06:27.4377476-03:00 | 2026-12-18T08:06:27.4377476-03:00 | #2 | no Plex library item after section refresh |
 
 ### Auto-tracked resolved media
 
