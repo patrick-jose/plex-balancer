@@ -487,6 +487,22 @@ try {
         $watchedSources += @($state.BaseQueue | Where-Object { $_.Watched })
         $watchedSources += @($state.Retired | ForEach-Object { $_.Item } | Where-Object { $_.Watched })
     }
+    # Durable manual overrides for episodes watched outside the current Plex
+    # library (e.g. watched on another device before the file was retired).
+    # These are private-config entries and are treated exactly like a watch
+    # observed in Plex or saved state, so they are never offered for download.
+    foreach ($manual in @(Get-PlaylistProp $script:PlaylistCfg 'manuallyWatchedEpisodes' @())) {
+        $manualShow = [string](Get-PlaylistProp $manual 'show' '')
+        if (-not $manualShow) { continue }
+        $manualTmdb = [string](Get-PlaylistProp $manual 'tmdbId' '')
+        $watchedSources += [pscustomobject]@{
+            Show = $manualShow
+            Season = [int](Get-PlaylistProp $manual 'season' 0)
+            Episode = [int](Get-PlaylistProp $manual 'episode' 0)
+            Watched = $true
+            Ids = @($manualTmdb | Where-Object { $_ -like 'tmdb://*' })
+        }
+    }
     $watchedEpisodeIds = @()
     foreach ($watchedItem in $watchedSources) {
         foreach ($watchedId in @($watchedItem.Ids | Where-Object { $_ -like 'tmdb://*' })) {
@@ -531,47 +547,6 @@ try {
                 Add-PlaylistAlert ('tv-missing-' + $show.Identity) ("$($show.Title): aired/released episodes absent locally: $names. Air dates do not guarantee download availability.")
             }
             elseif (-not $st.Known -and (Get-PlaylistTmdbCredential).Configured) { Add-PlaylistAlert ('tv-unknown-' + $show.Identity) ("$($show.Title): TV status unavailable; no automatic retirement.") }
-        }
-        # Episodes permanently lost from disk (e.g. a Recycle Bin purge) can sit
-        # behind the rotation cursor, so the TMDb check never reports them. Add
-        # those from the move logs unless the TMDb check already found them.
-        foreach ($lost in @(Get-PlaylistDestroyedMedia -LogDirectory (Join-Path $PSScriptRoot 'logs') -Library $library)) {
-            $wasWatched = @($watchedSources | Where-Object {
-                [string]$_.Show -ieq $lost.Show -and [int]$_.Season -eq $lost.Season -and [int]$_.Episode -eq $lost.Episode
-            }).Count
-            if ($wasWatched) { continue }
-            $alreadyListed = @($downloadItems | Where-Object {
-                [string]$_.Show -ieq $lost.Show -and [int]$_.Season -eq $lost.Season -and [int]$_.Episode -eq $lost.Episode
-            }).Count
-            if (-not $alreadyListed) { $downloadItems += $lost }
-        }
-        # A file that the balancer relocated is not missing: verify the move-log
-        # destination still exists and drop it from the download list even if Plex
-        # has not indexed the new path yet.
-        $relocatedList = @(Get-PlaylistRelocatedMedia -LogDirectory (Join-Path $PSScriptRoot 'logs'))
-        foreach ($relocated in $relocatedList) {
-            $matches = @($downloadItems | Where-Object {
-                [string]$_.Show -ieq $relocated.Show -and [int]$_.Season -eq $relocated.Season -and [int]$_.Episode -eq $relocated.Episode
-            })
-            if (-not $matches.Count) { continue }
-            $downloadItems = @($downloadItems | Where-Object {
-                -not ([string]$_.Show -ieq $relocated.Show -and [int]$_.Season -eq $relocated.Season -and [int]$_.Episode -eq $relocated.Episode)
-            })
-            Add-PlaylistAlert ('file-relocated-not-in-plex-' + $relocated.Show + '-S' + $relocated.Season + 'E' + $relocated.Episode) (
-                "$($relocated.Show) S$('{0:00}' -f $relocated.Season)E$('{0:00}' -f $relocated.Episode) still exists at $($relocated.Path) after a balancer move, but Plex does not list it. Refresh the library section; do not re-download."
-            )
-        }
-        if ($relocatedList.Count) {
-            foreach ($show in $shows) {
-                $st = $status[$show.Identity]
-                if (-not $st -or -not $st.PSObject.Properties['DownloadMissing']) { continue }
-                $st.DownloadMissing = @($st.DownloadMissing | Where-Object {
-                    $entry = $_
-                    -not @($relocatedList | Where-Object {
-                        [string]$_.Show -ieq $show.Title -and [int]$_.Season -eq [int]$entry.Season -and [int]$_.Episode -eq [int]$entry.Episode
-                    }).Count
-                })
-            }
         }
     }
 

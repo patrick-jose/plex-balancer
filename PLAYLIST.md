@@ -367,7 +367,20 @@ from TMDb releases versus the local Plex library, starting at each show's collec
 start rather than the rotation cursor — so aired episodes already passed in an earlier
 cycle are still listed when their file is missing. Watched episodes are excluded from
 that list: a viewed item whose file was later retired is not offered for download again.
-Destructive move-log events are folded in as a safety net. Deferring is
+If an episode was watched where Plex cannot see it (for example on another device, before
+its file was retired), add a durable override to the private config so the generator keeps
+it out of the checklist:
+
+```json
+"manuallyWatchedEpisodes": [
+  { "show": "Penn & Teller: Fool Us", "season": 11, "episode": 6, "tmdbId": "tmdb://5983791" }
+]
+```
+
+`tmdbId` is the TMDb episode id and must match the released episode; `show`, `season` and
+`episode` let the same override also suppress a move-log entry for that episode. These
+entries are treated exactly like a watch observed in Plex. Destructive move-log events
+are folded in as a safety net. Deferring is
 not deletion — no media or source-playlist entry is touched, and the slot is not
 filled by another show. On every later run the manager checks deferred identities
 against Plex first; when a refresh makes one reappear, it is restored to its saved

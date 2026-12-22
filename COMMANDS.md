@@ -1199,6 +1199,13 @@ Honest list of what is incomplete or worth knowing:
   (two library items with the same identity) still pauses writes by design.
   Preview runs never modify the ledger; only `-Apply` does. The ledger location
   comes from `missingMediaLedgerPath` in `playlist.config.json`.
+- **Watched elsewhere? Add a manual override.** If an aired episode was watched
+  where Plex cannot see it (another device, or before its file was retired), it
+  would otherwise reappear in `LIBRARY-MISSING.md`. Add a `manuallyWatchedEpisodes`
+  entry to the private `playlist.config.json` with `show`, `season`, `episode` and
+  the TMDb episode `tmdbId`; the generator then treats it as watched and excludes
+  it from the download checklist and move-log notices. The example config shows
+  the shape. This is a durable, per-installation override.
 - **A file can be moved out from under Plex mid-scan.** `Test-UnitLocked` opens
   the unit with `FileShare::None`, so a file Plex holds *at that instant* is
   skipped. But the check guards a moment, not the copy: an 11 GB file copied from

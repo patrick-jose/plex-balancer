@@ -776,6 +776,7 @@ try { Assert-PlaylistQueueInvariants -Queue $tooMany -EpisodesPerMovie 5 -Rotati
 Assert-True 'invariant gate rejects more than five episodes before a movie' $badInvariant
 
 $managerSource = [IO.File]::ReadAllText((Join-Path $script:TestRoot 'playlist-manager.ps1'))
+$libSource = [IO.File]::ReadAllText((Join-Path $script:TestRoot 'playlist-lib.ps1'))
 Assert-True 'manager persists re-bound keys across Queue, BaseQueue and Movies' `
     ($managerSource.Contains("foreach (`$savedName in @('Queue', 'BaseQueue', 'Movies'))") -and $managerSource.Contains("re-keyed Plex item(s) by stable identity across Queue, BaseQueue and Movies"))
 Assert-True 'manager defers missing media without blocking the playlist' ($managerSource -match 'Deferred missing item:' -and $managerSource -match 'deferred-missing-media')
@@ -783,16 +784,15 @@ Assert-True 'manager restores reappeared media at its saved slot' ($managerSourc
 Assert-True 'manager records deferral, restoration and rebind counts in the result' `
     ($managerSource -match 'DeferredMissing = @\(\$deferred\).Count' -and $managerSource -match 'RestoredMissing = @\(\$restored\).Count' -and $managerSource -match 'ReboundKeys = @\(\$rebound\).Count')
 Assert-True 'manager refuses duplicate identities before writing a proposal' ($managerSource -match 'Refusing to write a playlist with duplicate identities')
-Assert-True 'manager drops relocated files that Plex has not indexed yet' `
-    ($managerSource.Contains('Get-PlaylistRelocatedMedia -LogDirectory') -and
-     $managerSource.Contains('Refresh the library section; do not re-download.') -and
-     $managerSource.Contains('$downloadItems = @($downloadItems | Where-Object {') -and
-     $managerSource.Contains('$st.DownloadMissing = @($st.DownloadMissing | Where-Object {'))
+Assert-True 'manager builds the download list from TMDb and local library only' `
+    (-not $managerSource.Contains('Get-PlaylistDestroyedMedia -LogDirectory') -and
+     -not $managerSource.Contains('Get-PlaylistRelocatedMedia -LogDirectory') -and
+     $managerSource.Contains('$toDownload = @(Get-PlaylistProp $st ''DownloadMissing'' @($st.Missing))'))
 Assert-True 'manager excludes watched episodes from the download list' `
-    ($managerSource.Contains('$watchedSources = @($episodes | Where-Object { $_.Watched })') -and
-     $managerSource.Contains('$state.Retired | ForEach-Object { $_.Item } | Where-Object { $_.Watched }') -and
+    ($managerSource.Contains('$watchedEpisodeIds = @()') -and
+     $managerSource.Contains('$watchedEpisodeIds = @($watchedEpisodeIds | Select-Object -Unique)') -and
      $managerSource.Contains('Get-PlaylistTvStatus $show $episodes $anchor $collectionAnchor $watchedEpisodeIds') -and
-     $managerSource.Contains('if ($wasWatched) { continue }'))
+     $libSource.Contains('Watched episodes are excluded'))
 Assert-True 'manager builds the download list from the cursor-independent missing set' `
     ($managerSource.Contains('$toDownload = @(Get-PlaylistProp $st ''DownloadMissing'' @($st.Missing))') -and
      $managerSource.Contains('$collectionAnchor = if ($seed.Count)') -and

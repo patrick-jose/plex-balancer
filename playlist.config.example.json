@@ -56,5 +56,13 @@
     "mediaInfoPath":  "",
     "maintenanceEnabled":  false,
     "watchedFileDeletion":  true,
-    "watchedRetirementWindow":  5
+    "watchedRetirementWindow":  5,
+    "manuallyWatchedEpisodes":  [
+                                    {
+                                        "show":  "Example Show",
+                                        "season":  1,
+                                        "episode":  2,
+                                        "tmdbId":  "tmdb://1234567"
+                                    }
+                                ]
 }
