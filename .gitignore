@@ -38,6 +38,9 @@ logs/state.json
 # that a crash prevented from being renamed into place.
 *.tmp
 
+# Previous copy of the generated missing-media lists, rewritten on every run.
+/LIBRARY-MISSING*.md.bak
+
 # Editor state. Created by whatever editor you opened the folder in, and specific
 # to this machine - it records which commands you have approved. Nobody else wants
 # it, and 'git add -A' would otherwise pick it up on its own.

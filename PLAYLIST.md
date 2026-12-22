@@ -400,10 +400,9 @@ it out of the checklist:
 ]
 ```
 
-`tmdbId` is the TMDb episode id and must match the released episode; `show`, `season` and
-`episode` let the same override also suppress a move-log entry for that episode. These
-entries are treated exactly like a watch observed in Plex. Destructive move-log events
-are folded in as a safety net. Deferring is
+`tmdbId` is the TMDb episode id and is what matches the released episode. `show` is
+required; `season` and `episode` only make the entry readable. These entries are treated
+exactly like a watch observed in Plex. Move logs are not used for this list. Deferring is
 not deletion — no media or source-playlist entry is touched, and the slot is not
 filled by another show. On every later run the manager checks deferred identities
 against Plex first; when a refresh makes one reappear, it is restored to its saved

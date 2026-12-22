@@ -25,8 +25,8 @@ Source: the balancer's TMDb + local-library check, starting at each show's
 **collection start** (first source-playlist episode, or first local unwatched episode
 for shows added later). It deliberately does **not** apply the rotation-cursor filter
 used for retirement, so aired episodes already passed in an earlier cycle are still
-listed when their file is missing. Destructive move-log events are folded in too as a
-safety net. **Watched episodes are excluded** — a viewed item whose file was later
+listed when their file is missing. Move-log events were also folded in at the time;
+since December 2026 the checklist uses only TMDb and the Plex library. **Watched episodes are excluded** — a viewed item whose file was later
 retired or deleted is not offered for download again. The short checklist
 `LIBRARY-MISSING.md` is regenerated from all of these.
 

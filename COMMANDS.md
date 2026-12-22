@@ -1204,7 +1204,7 @@ Honest list of what is incomplete or worth knowing:
   would otherwise reappear in `LIBRARY-MISSING.md`. Add a `manuallyWatchedEpisodes`
   entry to the private `playlist.config.json` with `show`, `season`, `episode` and
   the TMDb episode `tmdbId`; the generator then treats it as watched and excludes
-  it from the download checklist and move-log notices. The example config shows
+  it from the download checklist. Only `tmdbId` is matched. The example config shows
   the shape. This is a durable, per-installation override.
 - **A file can be moved out from under Plex mid-scan.** `Test-UnitLocked` opens
   the unit with `FileShare::None`, so a file Plex holds *at that instant* is
