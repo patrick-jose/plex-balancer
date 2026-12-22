@@ -1344,8 +1344,9 @@ function Get-PlaylistCadenceGaps {
 function Fill-PlaylistCadenceGaps {
     param([object[]]$Queue, [object[]]$Shows, [object[]]$Episodes, [hashtable]$Cursors = @{},
         [string[]]$ActiveIds = @(), [hashtable]$TvStatus = @{}, [int]$EpisodesPerMovie = 5,
-        [int]$RotationSize = 25)
+        [int]$RotationSize = 25, [hashtable]$EpisodeCycles = @{}, [int]$OpenCycle = 0)
     $result = @($Queue)
+    $cycleOf = @{}; foreach ($k in $EpisodeCycles.Keys) { $cycleOf[$k] = $EpisodeCycles[$k] }
     $usedIds = @{}
     foreach ($item in $result) { $usedIds[[string]$item.Identity] = $true }
     $showByKey = @{}
@@ -1427,6 +1428,22 @@ function Fill-PlaylistCadenceGaps {
                 if ($sh) { $cycleShowIds[[string]$sh.Identity] = $true }
             }
         }
+        # Recorded cycles replace the movie-count estimate above, which drifts as
+        # watched items leave the head. Only a cycle that is really short is filled,
+        # never one that already has all its shows or is still being planned.
+        $targetCycle = $null; $cycleFull = $false
+        if ($cycleOf.Count) {
+            $cycleFull = $true
+            foreach ($c in @($block.Eps | ForEach-Object { $cycleOf[[string]$_.Identity] } | Where-Object { $null -ne $_ } | Select-Object -Unique)) {
+                if ($c -eq $OpenCycle) { continue }
+                $cycleEps = @($result | Where-Object { $_.Type -eq 'episode' -and $cycleOf[[string]$_.Identity] -eq $c })
+                if ($cycleEps.Count -ge $RotationSize) { continue }
+                $targetCycle = $c; $cycleFull = $false
+                $cycleShowIds = @{}
+                foreach ($ep in $cycleEps) { $sh = $showByKey[[string]$ep.ShowKey]; if ($sh) { $cycleShowIds[[string]$sh.Identity] = $true } }
+                break
+            }
+        }
         $blockShows = @()
         foreach ($ep in $block.Eps) {
             $sh = $showByKey[[string]$ep.ShowKey]
@@ -1435,7 +1452,7 @@ function Fill-PlaylistCadenceGaps {
         $blockShows = @($blockShows | Sort-Object Sort)
         $lastShow = if ($blockShows.Count) { $blockShows[-1].Show } else { $null }
         $pick = $null; $pickShow = $null
-        if ($lastShow) {
+        if ($lastShow -and -not $cycleFull) {
             $lastPos = -1
             for ($i = 0; $i -lt $ordered.Count; $i++) { if ($ordered[$i].Identity -eq $lastShow.Identity) { $lastPos = $i; break } }
             if ($lastPos -lt 0) { $lastPos = $ordered.Count - 1 }
@@ -1486,7 +1503,8 @@ function Fill-PlaylistCadenceGaps {
         $usedIds[[string]$pick.Identity] = $true
         $available[[string]$pickShow.Identity] = @($available[[string]$pickShow.Identity] |
             Where-Object { [string]$_.Identity -ne [string]$pick.Identity })
-        $filled += [pscustomobject]@{ Episode=$pick; Show=$pickShow
+        if ($null -ne $targetCycle) { $cycleOf[[string]$pick.Identity] = $targetCycle }
+        $filled += [pscustomobject]@{ Episode=$pick; Show=$pickShow; Cycle=$targetCycle
             PreviousMovie=$block.PrevMovie; NextMovie=$block.NextMovie }
     }
     foreach ($block in @(& $buildBlocks $result | Where-Object { @($_.Eps).Count -gt 0 -and @($_.Eps).Count -lt $EpisodesPerMovie -and $null -ne $_.NextMovie })) {
@@ -1497,6 +1515,150 @@ function Fill-PlaylistCadenceGaps {
             EpisodeCount=@($block.Eps).Count }
     }
     return [pscustomobject]@{ Queue=$result; Filled=@($filled); Unfilled=@($unfilled) }
+}
+
+function Get-PlaylistEpisodeCycles {
+    # Which rotation cycle every queued episode belongs to. The saved map is
+    # authoritative: counting slots or movies drifts whenever a watched, missing
+    # or deleted item leaves the queue. Counting back from the tail is used only
+    # once, for a state written before cycles were recorded.
+    param([object[]]$Queue, $Saved, [object[]]$Shows, [string[]]$CycleConsumed = @(),
+        [int]$NextCycleNumber = 1, [int]$RotationSize = 25, [string[]]$KeepIds = @())
+    $savedMap = @{}
+    if ($Saved -is [System.Collections.IDictionary]) { foreach ($k in $Saved.Keys) { $savedMap[[string]$k] = [int]$Saved[$k] } }
+    elseif ($Saved) { foreach ($p in $Saved.PSObject.Properties) { $savedMap[$p.Name] = [int]$p.Value } }
+    $episodes = @($Queue | Where-Object { $_.Type -eq 'episode' })
+    $map = @{}
+    foreach ($id in $KeepIds) { if ($id -and $savedMap.ContainsKey($id)) { $map[$id] = $savedMap[$id] } }
+    $known = 0
+    foreach ($e in $episodes) {
+        if ($savedMap.ContainsKey([string]$e.Identity)) { $map[[string]$e.Identity] = $savedMap[[string]$e.Identity]; $known++ }
+    }
+    if (-not $episodes.Count) { return $map }
+    if ($known) {
+        # An untracked episode (added by a repair script) joins its neighbour.
+        $previous = $null
+        foreach ($e in $episodes) { if ($map.ContainsKey([string]$e.Identity)) { $previous = $map[[string]$e.Identity]; break } }
+        foreach ($e in $episodes) {
+            if ($map.ContainsKey([string]$e.Identity)) { $previous = $map[[string]$e.Identity] }
+            else { $map[[string]$e.Identity] = $previous }
+        }
+        return $map
+    }
+    # A freshly imported manual queue has no known cycles: leave it untracked.
+    if ($NextCycleNumber -le 1 -and -not $CycleConsumed.Count) { return $map }
+    # The unfinished cycle is the last A-Z run of distinct shows. Read it from the
+    # queue, not from CycleConsumed: that follows roster changes, so it can name a
+    # show with no episode here or omit one that left the roster after queueing.
+    $titleByKey = @{}; foreach ($s in $Shows) { $titleByKey[[string]$s.Key] = [string]$s.SortTitle }
+    $titles = @($episodes | ForEach-Object { if ($titleByKey[[string]$_.ShowKey]) { $titleByKey[[string]$_.ShowKey] } else { [string]$_.Show } })
+    $i = $episodes.Count - 1
+    if ($CycleConsumed.Count) {
+        do {
+            $map[[string]$episodes[$i].Identity] = $NextCycleNumber
+            $i--
+        } while ($i -ge 0 -and $titles[$i] -lt $titles[$i + 1])
+    }
+    $cycle = $NextCycleNumber - 1; $size = 0
+    $boundaries = @(if ($i -ge 0 -and $i -lt $episodes.Count - 1) { $i })
+    for (; $i -ge 0; $i--) {
+        if ($size -eq $RotationSize) { $cycle--; $size = 0; $boundaries += $i }
+        $map[[string]$episodes[$i].Identity] = $cycle
+        $size++
+    }
+    # Every boundary must be a real Z-to-A restart. Otherwise the count does not
+    # fit this queue; sorting by it would shuffle correct cycles into each other.
+    foreach ($at in $boundaries) { if ($titles[$at] -le $titles[$at + 1]) { return @{} } }
+    return $map
+}
+
+function Repair-PlaylistEpisodeOrder {
+    # Enforce the TV order on the WHOLE queue, on every run: each show's episodes
+    # ascend, each tracked cycle is alphabetical, and no cycle holds a show twice.
+    # Only episodes trade places. Movies keep their exact positions, and nothing is
+    # added or removed, so the five-episode cadence and the cursors are unaffected.
+    param([object[]]$Queue, [object[]]$Shows, [hashtable]$EpisodeCycles = @{}, [int]$OpenCycle = 0)
+    $items = @($Queue)
+    $slots = @(for ($i = 0; $i -lt $items.Count; $i++) { if ($items[$i].Type -eq 'episode') { $i } })
+    $cycles = @{}; foreach ($k in $EpisodeCycles.Keys) { $cycles[$k] = $EpisodeCycles[$k] }
+    $showByKey = @{}; foreach ($s in $Shows) { $showByKey[[string]$s.Key] = $s }
+    $number = { param($e) [long]$e.Season * 10000 + [long]$e.Episode }
+    $sortTitle = { param($key) $s = $showByKey[[string]$key]; if ($s -and $s.SortTitle) { [string]$s.SortTitle } else { [string]$key } }
+    $episodesByShow = @{}
+    foreach ($i in $slots) {
+        $key = [string]$items[$i].ShowKey
+        if (-not $episodesByShow.ContainsKey($key)) { $episodesByShow[$key] = @() }
+        $episodesByShow[$key] += $items[$i]
+    }
+    $tracked = @($slots | Where-Object { -not $cycles.ContainsKey([string]$items[$_].Identity) }).Count -eq 0
+    $result = [object[]]::new($items.Count); [Array]::Copy($items, $result, $items.Count)
+    $duplicates = @()
+
+    if (-not $tracked) {
+        # Cycle boundaries unknown: only episode numbers can be corrected safely.
+        foreach ($key in $episodesByShow.Keys) {
+            $own = @($slots | Where-Object { [string]$items[$_].ShowKey -eq $key })
+            $sorted = @($episodesByShow[$key] | Sort-Object Season, Episode)
+            for ($n = 0; $n -lt $own.Count; $n++) { $result[$own[$n]] = $sorted[$n] }
+        }
+    }
+    elseif ($slots.Count) {
+        $members = @{}   # cycle -> show keys, one entry per queued episode
+        foreach ($i in $slots) {
+            $c = [int]$cycles[[string]$items[$i].Identity]
+            if (-not $members.ContainsKey($c)) { $members[$c] = @() }
+            $members[$c] += [string]$items[$i].ShowKey
+        }
+        # A show listed twice in a cycle trades one place with a show from the
+        # nearest cycle that lacks it. The cycle being watched and the cycle still
+        # being planned are left alone: their membership is already committed.
+        $first = [int](($members.Keys | Measure-Object -Minimum).Minimum)
+        $movable = @($members.Keys | Where-Object { $_ -ne $first -and $_ -ne $OpenCycle } | Sort-Object)
+        foreach ($c in $movable) {
+            foreach ($key in @($members[$c] | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name)) {
+                while (@($members[$c] | Where-Object { $_ -eq $key }).Count -gt 1) {
+                    $swapped = $false
+                    foreach ($d in @($movable | Where-Object { $key -notin $members[$_] } | Sort-Object @{Expression={ [math]::Abs($_ - $c) }}, @{Expression={ $_ }})) {
+                        # Prefer the show with most queued episodes: they shift by
+                        # one cycle each, instead of delaying a single episode.
+                        $partner = @($members[$d] | Where-Object { $_ -notin $members[$c] } | Select-Object -Unique |
+                            Sort-Object @{Expression={ @($episodesByShow[$_]).Count };Descending=$true}, @{Expression={ & $sortTitle $_ }}, @{Expression={ $_ }} |
+                            Select-Object -First 1)
+                        if (-not $partner.Count) { continue }
+                        $at = [array]::IndexOf([object[]]$members[$c], $key); $members[$c][$at] = $partner[0]
+                        $at = [array]::IndexOf([object[]]$members[$d], $partner[0]); $members[$d][$at] = $key
+                        $swapped = $true
+                        break
+                    }
+                    if (-not $swapped) { break }
+                }
+            }
+        }
+        foreach ($c in $members.Keys) {
+            foreach ($g in @($members[$c] | Group-Object | Where-Object Count -gt 1)) {
+                $duplicates += [pscustomobject]@{ Cycle = $c; Show = [string]$episodesByShow[$g.Name][0].Show; Count = $g.Count }
+            }
+        }
+        # Earliest episode goes to the show's earliest cycle.
+        $ordered = @()
+        foreach ($key in $episodesByShow.Keys) {
+            $showCycles = @(foreach ($c in $members.Keys) { foreach ($m in $members[$c]) { if ($m -eq $key) { $c } } }) | Sort-Object
+            $showCycles = @($showCycles)
+            $sorted = @($episodesByShow[$key] | Sort-Object Season, Episode)
+            $identity = if ($showByKey.ContainsKey($key)) { [string]$showByKey[$key].Identity } else { $key }
+            for ($n = 0; $n -lt $sorted.Count; $n++) {
+                $cycles[[string]$sorted[$n].Identity] = [int]$showCycles[$n]
+                $ordered += [pscustomobject]@{ Item = $sorted[$n]; Cycle = [int]$showCycles[$n]; SortTitle = (& $sortTitle $key); ShowId = $identity; Number = (& $number $sorted[$n]) }
+            }
+        }
+        # Same comparison as the planner's roster sort.
+        $ordered = @($ordered | Sort-Object Cycle, SortTitle, ShowId, Number)
+        for ($n = 0; $n -lt $slots.Count; $n++) { $result[$slots[$n]] = $ordered[$n].Item }
+    }
+    $moved = @(foreach ($i in $slots) { if ($result[$i].Identity -cne $items[$i].Identity) { $result[$i] } })
+    $before = (@($items.Identity) | Sort-Object) -join '|'
+    if ($before -cne ((@($result.Identity) | Sort-Object) -join '|')) { throw 'Episode ordering changed playlist membership; refusing to continue.' }
+    return [pscustomobject]@{ Queue = $result; EpisodeCycles = $cycles; Moved = $moved; Duplicates = $duplicates; Tracked = $tracked }
 }
 
 function Set-PlaylistIntendedItems {

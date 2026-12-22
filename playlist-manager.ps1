@@ -224,6 +224,8 @@ try {
         $state.CycleConsumed = @($repair.CycleConsumed)
         $state.Cursors = $repair.Cursors
         $state.NextCycleNumber = $repair.NextCycleNumber
+        # The repair renumbers cycles, so the recorded ones no longer apply.
+        $state | Add-Member -NotePropertyName EpisodeCycles -NotePropertyValue $null -Force
         Write-Host ("Repairing saved managed queue: stop before {0}; retained {1} items; Penn & Teller retained and episode-sorted." -f $RepairCycleStopBeforeShow, $repair.Queue.Count)
     }
     # Explicit watched retirement is a removal decision, not a recoverable gap.
@@ -651,6 +653,16 @@ try {
     if ($state) {
         [void](Assert-PlaylistBaseQueuePreserved -BaseQueue @($state.BaseQueue) -Desired $desired)
     }
+    # Record each episode's cycle: saved entries first, then newly planned rounds.
+    $keepCycleIds = @($stateMissing | Where-Object { $_ } | ForEach-Object { [string]$_.Identity })
+    $rotationSize = [int](Get-PlaylistProp $script:PlaylistCfg 'rotationSize' 25)
+    $episodeCycles = Get-PlaylistEpisodeCycles -Queue @(Get-PlaylistProp $state 'BaseQueue' @()) -Saved (Get-PlaylistProp $state 'EpisodeCycles') -Shows $shows `
+        -CycleConsumed $cycleConsumed -NextCycleNumber $cycleNumber -RotationSize $rotationSize -KeepIds $keepCycleIds
+    foreach ($round in @($newRounds.Rounds)) {
+        foreach ($episode in @($round.Episodes)) {
+            if (-not $episodeCycles.ContainsKey([string]$episode.Identity)) { $episodeCycles[[string]$episode.Identity] = [int]$round.Number }
+        }
+    }
     # Historical 4-episode blocks are normally reported only. With backfill on,
     # an available downloaded next episode is inserted at each hole so a deleted
     # show does not permanently leave the managed cadence short. Insertion never
@@ -661,7 +673,7 @@ try {
         $cadenceFills = Fill-PlaylistCadenceGaps -Queue $desired -Shows $shows -Episodes $episodes `
             -Cursors $cursors -ActiveIds @($newRounds.ActiveIds) -TvStatus $status `
             -EpisodesPerMovie ([int]$script:PlaylistCfg.episodesPerMovie) `
-            -RotationSize ([int](Get-PlaylistProp $script:PlaylistCfg 'rotationSize' 25))
+            -RotationSize $rotationSize -EpisodeCycles $episodeCycles -OpenCycle ([int]$newRounds.NextCycleNumber)
         if (@($cadenceFills.Filled).Count) {
             $desired = @($cadenceFills.Queue)
             foreach ($fill in @($cadenceFills.Filled)) {
@@ -669,8 +681,26 @@ try {
                 $number = [long]$ep.Season * 10000 + [long]$ep.Episode
                 $cursors[[string]$fill.Show.Identity] = $number
                 $newRounds.Cursors[[string]$fill.Show.Identity] = $number
+                if ($null -ne $fill.Cycle) { $episodeCycles[[string]$ep.Identity] = [int]$fill.Cycle }
                 Add-PlaylistAlert ('cadence-backfill-' + $ep.Identity) ("Filled a short TV block between '{0}' and '{1}' with {2} S{3:00}E{4:00} '{5}'." -f $fill.PreviousMovie.Title, $fill.NextMovie.Title, $fill.Show.Title, $ep.Season, $ep.Episode, $ep.Title)
             }
+        }
+    }
+    # Last ordering step, after every source of new or restored entries. The saved
+    # queue is protected from losing items, NOT from having its order corrected:
+    # preserving a wrong order would bring the same mistake back on every run.
+    $orderRepaired = $false
+    if (-not $RecoverOnly -and -not $unresolved.Count) {
+        $orderRepair = Repair-PlaylistEpisodeOrder -Queue $desired -Shows $shows -EpisodeCycles $episodeCycles -OpenCycle ([int]$newRounds.NextCycleNumber)
+        $episodeCycles = $orderRepair.EpisodeCycles
+        if (@($orderRepair.Moved).Count) {
+            $orderRepaired = $true
+            $desired = @($orderRepair.Queue)
+            if ($showMovieAnchors.Count) { $desired = @(Set-PlaylistAnchoredMovieQueue -Queue $desired -Anchors $showMovieAnchors) }
+            Add-PlaylistAlert 'episode-order-repair' ("Corrected the order of $(@($orderRepair.Moved).Count) queued episode(s): $(@($orderRepair.Moved | ForEach-Object Show | Select-Object -Unique | Sort-Object) -join ', '). Movies kept their positions.")
+        }
+        foreach ($duplicate in $orderRepair.Duplicates) {
+            Add-PlaylistAlert ("cycle-duplicate-$($duplicate.Cycle)-$($duplicate.Show)") ("Cycle $($duplicate.Cycle) has $($duplicate.Count) episodes of $($duplicate.Show); no other cycle can take the extra one. Episode order is still correct.")
         }
     }
     foreach ($gap in @(Get-PlaylistCadenceGaps -Queue $current -EpisodesPerMovie ([int]$script:PlaylistCfg.episodesPerMovie))) {
@@ -743,7 +773,7 @@ try {
         throw "Refusing to write a playlist with duplicate identities: $($duplicateIds.Name -join ', ')"
     }
     $savedBase = @($state.BaseQueue)
-    if (@($cadenceFills.Filled).Count) { $savedBase = @($desired) }
+    if (@($cadenceFills.Filled).Count -or $orderRepaired) { $savedBase = @($desired) }
     $candidate = [pscustomobject]@{ Version = 2; At = (Get-Date).ToString('o'); Server = $script:PlaylistBase
         SourceId = $script:SourcePlaylistId; TargetId = $script:ManagedPlaylistId; Queue = $desired
         BaseQueue = $savedBase
@@ -752,6 +782,7 @@ try {
         Rounds = $rounds; Movies = @($moviePlan.Movies); Groups = $groups
         Cursors = $newRounds.Cursors; ActiveIds = $newRounds.ActiveIds
         CycleConsumed = @($newRounds.CycleConsumed); NextCycleNumber = $newRounds.NextCycleNumber
+        EpisodeCycles = $episodeCycles
         DeletionEnabled = $false; Applied = $false }
     $ops = @(Get-PlaylistSyncOperations -Desired $desired -Current $current)
     $result = [pscustomobject]@{ At = (Get-Date).ToString('o'); Apply = [bool]$Apply; CurrentCount = $current.Count; DesiredCount = $desired.Count

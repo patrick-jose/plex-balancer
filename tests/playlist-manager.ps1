@@ -856,4 +856,70 @@ Assert-True 'live and example configs document both missing-media files' `
      (Get-Content (Join-Path $script:TestRoot 'playlist.config.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MISSING\.md"' -and
      (Get-Content (Join-Path $script:TestRoot 'playlist.config.example.json') -Raw) -match '"missingMediaLedgerPath"\s*:\s*"LIBRARY-MISSING-DETAILS\.md"' -and
      (Get-Content (Join-Path $script:TestRoot 'playlist.config.example.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MISSING\.md"')
+# --- Playlist order repair (2026-12-22: Rick and Morty / Saturday Night Live) ---
+$ordShows = @(foreach ($n in 'a','b','c','d','e','f') { [pscustomobject]@{ Identity="ord-$n"; Key="ordk-$n"; Title="Show $n"; SortTitle="Show $n" } })
+function OrdQueue {
+    # 'a1' = show a, episode 1; '~x' = movie x
+    param([string]$Spec)
+    @(foreach ($t in $Spec.Split(' ')) {
+        if ($t.StartsWith('~')) { Media $t } else { Media "ord-ep-$t" 'episode' ([int]$t.Substring(1)) ('ordk-' + $t[0]) }
+    })
+}
+function OrdText { param([object[]]$Queue) (@($Queue | ForEach-Object { $_.Identity -replace '^ord-ep-','' }) -join ' ') }
+function OrdCycles {
+    param([object[]]$Queue, [int[]]$Cycles)
+    $m = @{}; $n = 0
+    foreach ($e in @($Queue | Where-Object Type -eq 'episode')) { $m[$e.Identity] = $Cycles[$n]; $n++ }
+    return $m
+}
+# Cycle 2 holds show b twice and out of alphabetical order; b3 plays before b1.
+$ordQueue = OrdQueue 'c1 d1 ~1 a1 c2 d2 ~2 a2 b3 ~3 d3 b1 ~4 a3 b2 c3 ~5 ~6'
+$ordMap = OrdCycles $ordQueue @(1,1, 2,2,2, 3,3,3,3, 4,4,4)
+$ordFix = Repair-PlaylistEpisodeOrder -Queue $ordQueue -Shows $ordShows -EpisodeCycles $ordMap -OpenCycle 4
+Assert-Equal 'order repair sorts cycles, sequences episodes and spreads a doubled show' (OrdText $ordFix.Queue) 'c1 d1 ~1 a1 b1 d2 ~2 a2 b2 ~3 c2 d3 ~4 a3 b3 c3 ~5 ~6'
+Assert-Equal 'order repair leaves no show twice in a cycle' @($ordFix.Duplicates).Count 0
+$ordAgain = Repair-PlaylistEpisodeOrder -Queue $ordFix.Queue -Shows $ordShows -EpisodeCycles $ordFix.EpisodeCycles -OpenCycle 4
+Assert-Equal 'order repair is stable: a second run moves nothing' @($ordAgain.Moved).Count 0
+Assert-Equal 'order repair does not modify its inputs' (OrdText $ordQueue) 'c1 d1 ~1 a1 c2 d2 ~2 a2 b3 ~3 d3 b1 ~4 a3 b2 c3 ~5 ~6'
+
+# A finished show dropping out makes cycles uneven; recorded cycles must hold.
+$ordUneven = OrdQueue 'c1 d1 a1 b1 c2 a2 b2 c3 d2'
+$ordUnevenFix = Repair-PlaylistEpisodeOrder -Queue $ordUneven -Shows $ordShows -EpisodeCycles (OrdCycles $ordUneven @(1,1,2,2,2,3,3,3,3)) -OpenCycle 3
+Assert-Equal 'order repair leaves correct uneven cycles untouched' @($ordUnevenFix.Moved).Count 0
+
+$ordStuck = OrdQueue 'a1 b1 b2 a2 b3'
+$ordStuckFix = Repair-PlaylistEpisodeOrder -Queue $ordStuck -Shows $ordShows -EpisodeCycles (OrdCycles $ordStuck @(1,2,2,3,3)) -OpenCycle 3
+Assert-Equal 'an unplaceable doubled show is reported' $ordStuckFix.Duplicates[0].Count 2
+Assert-Equal 'an unplaceable doubled show still plays in episode order' (OrdText $ordStuckFix.Queue) 'a1 b1 b2 a2 b3'
+
+$ordImported = Repair-PlaylistEpisodeOrder -Queue (OrdQueue 'c2 a1 ~1 c1 b1') -Shows $ordShows
+Assert-Equal 'an imported queue without known cycles only has episode numbers corrected' (OrdText $ordImported.Queue) 'c1 a1 ~1 c2 b1'
+
+# First run on a state saved before cycles were recorded.
+$ordOld = OrdQueue 'c1 d1 ~1 a1 b1 c2 d2 ~2 a2 b2 d3 c3 ~3 a3 e1'
+$ordBoot = Get-PlaylistEpisodeCycles -Queue $ordOld -Saved $null -Shows $ordShows -CycleConsumed @('ord-a','ord-f') -NextCycleNumber 9 -RotationSize 4
+Assert-Equal 'cycles of an older state are read from the queue even when its roster changed' `
+    ((@($ordOld | Where-Object Type -eq 'episode' | ForEach-Object { $ordBoot[$_.Identity] })) -join ',') '6,6,7,7,7,7,8,8,8,8,9,9'
+$ordMisfit = Get-PlaylistEpisodeCycles -Queue $ordOld -Saved $null -Shows $ordShows -CycleConsumed @('ord-a','ord-f') -NextCycleNumber 9 -RotationSize 3
+Assert-Equal 'cycle boundaries that are not alphabetical restarts are rejected' $ordMisfit.Count 0
+$ordSaved = (@{ 'ord-ep-a1'=5; 'ord-ep-c1'=5; 'gone'=4; 'deferred'=5 } | ConvertTo-Json) | ConvertFrom-Json
+$ordLoaded = Get-PlaylistEpisodeCycles -Queue (OrdQueue 'a1 b1 c1') -Saved $ordSaved -Shows $ordShows -NextCycleNumber 9 -KeepIds @('deferred')
+Assert-Equal 'saved cycles win, an untracked episode joins its neighbour' "$($ordLoaded['ord-ep-a1']),$($ordLoaded['ord-ep-b1']),$($ordLoaded['ord-ep-c1'])" '5,5,5'
+Assert-True 'cycles are kept for deferred items and dropped for retired ones' ($ordLoaded.ContainsKey('deferred') -and -not $ordLoaded.ContainsKey('gone'))
+
+# Backfill: fill only a cycle that is really short, and never repeat a show in it.
+$ordFillQueue = OrdQueue '~0 a1 b1 ~1 d1 a2 b2 ~2 c1 d2 ~3'
+$ordFillEps = @((Media 'ord-ep-c2' 'episode' 2 'ordk-c'),(Media 'ord-ep-e1' 'episode' 1 'ordk-e'))
+$ordFillMap = OrdCycles $ordFillQueue @(1,1,1,2,2,2,2)
+$ordFill = Fill-PlaylistCadenceGaps -Queue $ordFillQueue -Shows $ordShows -Episodes $ordFillEps -EpisodesPerMovie 3 -RotationSize 4 -EpisodeCycles $ordFillMap -OpenCycle 3
+Assert-Equal 'backfill fills only the short cycle and leaves a complete one alone' "$(@($ordFill.Filled).Count):$($ordFill.Filled[0].Episode.Identity):$($ordFill.Filled[0].Cycle)" '1:ord-ep-e1:1'
+$ordOpen = Fill-PlaylistCadenceGaps -Queue $ordFillQueue -Shows $ordShows -Episodes $ordFillEps -EpisodesPerMovie 3 -RotationSize 4 -EpisodeCycles $ordFillMap -OpenCycle 1
+Assert-Equal 'backfill never fills the cycle still being planned' @($ordOpen.Filled).Count 0
+
+$ordRepairAt = $managerSource.IndexOf('Repair-PlaylistEpisodeOrder -Queue $desired', [StringComparison]::Ordinal)
+Assert-True 'manager repairs order after backfill and before saving the proposal' `
+    ($ordRepairAt -gt $managerSource.IndexOf('Fill-PlaylistCadenceGaps -Queue', [StringComparison]::Ordinal) -and
+     $ordRepairAt -lt $managerSource.IndexOf('$candidate = [pscustomobject]@{ Version = 2', [StringComparison]::Ordinal))
+Assert-True 'a corrected order becomes the protected queue and its cycles are saved' `
+    ($managerSource.Contains('-or $orderRepaired) { $savedBase = @($desired) }') -and $managerSource.Contains('EpisodeCycles = $episodeCycles'))
 Write-TestResult -Suite 'playlist-manager'

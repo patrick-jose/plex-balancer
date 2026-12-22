@@ -1,5 +1,28 @@
 # Playlist manager
 
+## Order is enforced on every run (2026-12-22, supersedes the rules below)
+
+Every normal run checks the TV order of the WHOLE managed queue and corrects it:
+
+- each show's episodes play in season/episode order;
+- each 25-show cycle is alphabetical by Plex sort title;
+- a cycle never holds the same show twice. The extra episode trades places with a
+  show from the nearest cycle that lacks it. The cycle being watched and the one
+  still being planned keep their members.
+
+Only episodes trade places. Movies keep their exact positions, and nothing is added
+or removed. Corrections are announced as `episode-order-repair`; an extra episode that
+no cycle can take is announced as `cycle-duplicate-*`.
+
+Older text here says existing order is never re-sorted. That now covers membership
+and movie order only: protecting a wrong TV order brought the same mistakes back every
+hour. An imported manual queue whose cycles are unknown still only gets its episode
+numbers corrected, because its cycle boundaries cannot be known.
+
+`state.json` records each episode's cycle in `EpisodeCycles`. Do not replace this with
+counting slots or movies: the count drifts whenever an item leaves the queue. That
+drift let gap backfill put Rick and Morty and Saturday Night Live twice in one cycle.
+
 ## Critical continuation rule (user correction)
 
 LATEST STOP RULE: 25 is the size of the active roster, not a gate requiring 25
@@ -397,7 +420,8 @@ update can be retried from saved intent with `-Apply -RecoverOnly`.
 
 The managed playlist can be edited by the manager or manually as needed. Manual
 additions, removals, or reordering do not block manager applies; the manager
-reconciles the managed copy to its saved intended order, so a manual change that
+reconciles the managed copy to its saved intended order, so moving episodes by hand
+does not persist (nor is it needed to fix their order). A manual change that
 should persist must also be reflected in the manager's saved inputs. A concurrency
 check still prevents overwriting edits made while an apply is in progress. The
 original manual playlist is read-only throughout.
