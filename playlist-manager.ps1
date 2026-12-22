@@ -515,6 +515,7 @@ try {
     # No title searches: provider IDs must match exactly. Only the show's remaining
     # timeline (at/after the manual seed) is relevant to missing-episode notices.
     if (-not $RecoverOnly) {
+        $relocatedMedia = @(Get-PlaylistRelocatedMedia -LogDirectory (Join-Path $PSScriptRoot 'logs'))
         foreach ($show in $shows) {
             $seed = @($original | Where-Object { $_.ShowKey -eq $show.Key } | Sort-Object Season, Episode | Select-Object -First 1)
             $anchor = if ($seed.Count) { [long]$seed[0].Season * 10000 + $seed[0].Episode } else { 1 }
@@ -541,6 +542,16 @@ try {
             $st = Get-PlaylistTvStatus $show $episodes $anchor $collectionAnchor $watchedEpisodeIds
             $status[$show.Identity] = $st
             $toDownload = @(Get-PlaylistProp $st 'DownloadMissing' @($st.Missing))
+            # Only the download list changes. $st.Missing keeps the gap, so planning
+            # waits for the episode instead of queueing past it.
+            $relocation = Split-PlaylistRelocatedEpisodes -Show $show -Missing $toDownload -Relocated $relocatedMedia -Episodes $episodes
+            if (@($relocation.Moved).Count) {
+                $toDownload = @($relocation.Missing)
+                $st | Add-Member -NotePropertyName DownloadMissing -NotePropertyValue $toDownload -Force
+                foreach ($movedFile in $relocation.Moved) {
+                    Add-PlaylistAlert ("file-moved-$($show.Identity)-$($movedFile.Season)-$($movedFile.Episode)") ("$($show.Title) S$('{0:00}' -f $movedFile.Season)E$('{0:00}' -f $movedFile.Episode) is not missing: the balancer moved it to $($movedFile.Path) and Plex has not listed it there yet.")
+                }
+            }
             if ($st.Known -and $toDownload.Count) {
                 $names = @($toDownload | ForEach-Object { 'S{0:00}E{1:00}' -f $_.Season, $_.Episode }) -join ', '
                 foreach ($missingEpisode in $toDownload) {

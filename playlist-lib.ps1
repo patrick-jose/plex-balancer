@@ -174,7 +174,7 @@ function Get-PlaylistRelocatedMedia {
             try { $event = $line | ConvertFrom-Json } catch { continue }
             if ($event.event -ne 'moved') { continue }
             $dest = [string](Get-PlaylistProp $event 'dest' '')
-            if (-not $dest -or -not (Test-Path -LiteralPath $dest)) { continue }
+            if (-not $dest -or $dest -match '\.(srt|sub|idx|ass|ssa|vtt|nfo|jpg|png|txt)$' -or -not (Test-Path -LiteralPath $dest)) { continue }
             $episodeMatch = [regex]::Match([string]$dest, '(?i)\bs(?<s>\d{1,2})e(?<e>\d{1,2})\b')
             if (-not $episodeMatch.Success) { continue }
             $showMatch = [regex]::Match($dest, '(?:^|[\\/])(?<show>[^\\/]+)[\\/]Season\s*\d+')
@@ -189,6 +189,27 @@ function Get-PlaylistRelocatedMedia {
         }
     }
     return @($found.Values)
+}
+
+function Split-PlaylistRelocatedEpisodes {
+    # Right after a balancer move Plex can briefly list neither the old nor the new
+    # path. An episode whose moved file still exists is not missing. Folder names
+    # often differ from Plex titles, so learn them from the show's other episodes.
+    param($Show, [object[]]$Missing, [object[]]$Relocated, [object[]]$Episodes)
+    $names = @{ (ConvertTo-PlaylistPlainText $Show.Title) = $true }
+    if ($Relocated.Count) {
+        foreach ($path in @($Episodes | Where-Object { $_.ShowKey -eq $Show.Key } | ForEach-Object Paths)) {
+            $folder = [regex]::Match([string]$path, '(?:^|[\\/])(?<show>[^\\/]+)[\\/]Season\s*\d+')
+            if ($folder.Success) { $names[(ConvertTo-PlaylistPlainText $folder.Groups['show'].Value)] = $true }
+        }
+    }
+    $own = @($Relocated | Where-Object { $_ -and $names.ContainsKey((ConvertTo-PlaylistPlainText $_.Show)) })
+    $moved = @(); $remaining = @()
+    foreach ($item in @($Missing | Where-Object { $_ })) {
+        $match = @($own | Where-Object { [int]$_.Season -eq [int]$item.Season -and [int]$_.Episode -eq [int]$item.Episode })
+        if ($match.Count) { $moved += $match[0] } else { $remaining += $item }
+    }
+    return [pscustomobject]@{ Missing = $remaining; Moved = $moved }
 }
 
 function Get-PlaylistDestroyedMedia {
@@ -224,13 +245,17 @@ function Get-PlaylistDestroyedMedia {
     return @($found.Values | Sort-Object Show, Season, Episode)
 }
 
+function ConvertTo-PlaylistPlainText {
+    param([string]$Text)
+    $plain = $Text.Normalize([Text.NormalizationForm]::FormD) -replace '\p{M}', '' -replace "['\u2019]", ''
+    return ($plain -replace '[^\p{L}\p{Nd}]+', ' ').Trim().ToLowerInvariant()
+}
+
 function Get-PlaylistSearchUrl {
     # Release names have no accents or punctuation, so search on plain words only.
     param([string]$Template, [string]$Show, [int]$Season, [int]$Episode)
     if (-not $Template -or -not $Template.Contains('{query}')) { return '' }
-    $plain = $Show.Normalize([Text.NormalizationForm]::FormD) -replace '\p{M}', '' -replace "['\u2019]", ''
-    $plain = ($plain -replace '[^\p{L}\p{Nd}]+', ' ').Trim().ToLowerInvariant()
-    $query = '{0} s{1:00}e{2:00}' -f $plain, $Season, $Episode
+    $query = '{0} s{1:00}e{2:00}' -f (ConvertTo-PlaylistPlainText $Show), $Season, $Episode
     return $Template.Replace('{query}', [uri]::EscapeDataString($query))
 }
 

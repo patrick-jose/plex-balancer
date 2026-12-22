@@ -811,6 +811,18 @@ try {
     Assert-Equal 'relocated-media detector names the show from the destination' $relocated[0].Show 'Show B'
     Assert-Equal 'relocated-media detector keeps the episode number' $relocated[0].Episode 2
     Assert-Equal 'relocated-media detector keeps the destination path' $relocated[0].Path $newPath
+    $subPath = Join-Path $seasonDir 'Show.B.S01E04.srt'; [IO.File]::WriteAllText($subPath, 'x')
+    [IO.File]::WriteAllText((Join-Path $logDir 'moves-20261119.jsonl'), ([pscustomobject]@{ event='moved'; source='x'; dest=$subPath } | ConvertTo-Json -Compress))
+    Assert-Equal 'a moved subtitle does not count as the episode' @(Get-PlaylistRelocatedMedia -LogDirectory $logDir).Count 1
+    # Plex says "The Show: B!", the folder is "Show B": learned from another episode.
+    $relShow = [pscustomobject]@{ Title='The Show: B!'; Key='rel-b' }
+    $relEps = @([pscustomobject]@{ ShowKey='rel-b'; Paths=@('F:\TV\Show B\Season 1\Show.B.S01E01.mkv') })
+    $relMissing = @([pscustomobject]@{ Season=1; Episode=2 }, [pscustomobject]@{ Season=1; Episode=3 })
+    $relSplit = Split-PlaylistRelocatedEpisodes -Show $relShow -Missing $relMissing -Relocated $relocated -Episodes $relEps
+    Assert-Equal 'an episode the balancer just moved is not listed as missing' (@($relSplit.Missing | ForEach-Object Episode) -join ',') '3'
+    Assert-Equal 'the moved episode is reported with its new path' $relSplit.Moved[0].Path $newPath
+    $relOther = Split-PlaylistRelocatedEpisodes -Show ([pscustomobject]@{ Title='Show C'; Key='rel-c' }) -Missing $relMissing -Relocated $relocated -Episodes $relEps
+    Assert-Equal 'a move of another show does not hide a missing episode' @($relOther.Missing).Count 2
 }
 finally { if (Test-Path -LiteralPath $movedTmp) { Remove-Item -LiteralPath $movedTmp -Recurse -Force } }
 
@@ -841,9 +853,11 @@ Assert-True 'manager restores reappeared media at its saved slot' ($managerSourc
 Assert-True 'manager records deferral, restoration and rebind counts in the result' `
     ($managerSource -match 'DeferredMissing = @\(\$deferred\).Count' -and $managerSource -match 'RestoredMissing = @\(\$restored\).Count' -and $managerSource -match 'ReboundKeys = @\(\$rebound\).Count')
 Assert-True 'manager refuses duplicate identities before writing a proposal' ($managerSource -match 'Refusing to write a playlist with duplicate identities')
-Assert-True 'manager builds the download list from TMDb and local library only' `
+Assert-True 'manager checks recent balancer moves before listing an episode as missing' `
+    ($managerSource.IndexOf('Split-PlaylistRelocatedEpisodes -Show', [StringComparison]::Ordinal) -gt 0 -and
+     $managerSource.IndexOf('Split-PlaylistRelocatedEpisodes -Show', [StringComparison]::Ordinal) -lt $managerSource.IndexOf('$downloadItems += [pscustomobject]', [StringComparison]::Ordinal))
+Assert-True 'manager does not add download items from the move logs' `
     (-not $managerSource.Contains('Get-PlaylistDestroyedMedia -LogDirectory') -and
-     -not $managerSource.Contains('Get-PlaylistRelocatedMedia -LogDirectory') -and
      $managerSource.Contains('$toDownload = @(Get-PlaylistProp $st ''DownloadMissing'' @($st.Missing))'))
 Assert-True 'manager excludes watched episodes from the download list' `
     ($managerSource.Contains('$watchedEpisodeIds = @()') -and
