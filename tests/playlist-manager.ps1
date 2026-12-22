@@ -750,20 +750,24 @@ try {
     )
     Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems $dlItems
     $dlText = [IO.File]::ReadAllText($downloadTmp)
-    Assert-True 'download list is a short checkbox checklist' ($dlText -match '(?m)^- \[ \] Alpha Show - S01E04$')
-    Assert-True 'download list includes the air date when known' ($dlText -match '\(aired 2026-11-17\)')
+    Assert-True 'download list is an HTML page listing each episode' ($dlText.StartsWith('<!DOCTYPE html>') -and $dlText -match '<h2>Alpha Show</h2><ul>\s*<li><div><b>S01E04</b>')
+    Assert-True 'download page carries its own tab icon' ($dlText -match '<link rel="icon" type="image/svg\+xml" href="data:image/svg\+xml,%3Csvg[^"<>#]+">')
+    Assert-True 'download list includes the air date when known' ($dlText -match 'aired 2026-11-17<')
     Assert-True 'download list sorts by show then episode' ($dlText.IndexOf('Alpha Show') -lt $dlText.IndexOf('Zeta Show') -and $dlText.IndexOf('S02E10') -lt $dlText.IndexOf('S02E11'))
     Assert-True 'download list counts episodes and shows' ($dlText -match '3 episodes across 2 shows')
     Assert-True 'download list points at the detail archive' ($dlText -match 'LIBRARY-MISSING-DETAILS\.md')
     Assert-True 'download list says watched episodes are excluded' ($dlText -match 'Watched episodes are excluded\.')
     $searchTemplate = 'https://example.com/?q={query}&x=a%20b'
     Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems $dlItems -SearchUrl $searchTemplate
-    Assert-True 'download list links each episode to its search' ([IO.File]::ReadAllText($downloadTmp).Contains('- [ ] [Alpha Show - S01E04](https://example.com/?q=alpha%20show%20s01e04&x=a%20b)'))
+    Assert-True 'download list links each episode to its search' ([IO.File]::ReadAllText($downloadTmp).Contains('<a href="https://example.com/?q=alpha%20show%20s01e04&amp;x=a%20b" target="_blank"'))
+    Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems @([pscustomobject]@{ Show='A & <b>B</b>'; Season=1; Episode=1; AirDate='' }) -SearchUrl 'javascript:{query}'
+    $unsafeText = [IO.File]::ReadAllText($downloadTmp)
+    Assert-True 'download page escapes titles and only links to web addresses' ($unsafeText.Contains('<h2>A &amp; &lt;b&gt;B&lt;/b&gt;</h2>') -and -not $unsafeText.Contains('javascript:'))
     Assert-Equal 'search link drops punctuation' (Get-PlaylistSearchUrl $searchTemplate "Penn & Teller: Widow's (US)" 11 6) 'https://example.com/?q=penn%20teller%20widows%20us%20s11e06&x=a%20b'
     Assert-Equal 'search link drops accents' (Get-PlaylistSearchUrl $searchTemplate ('Ver' + [char]0xF4 + 'nica') 3 4) 'https://example.com/?q=veronica%20s03e04&x=a%20b'
     Assert-Equal 'no search link without a configured address' (Get-PlaylistSearchUrl '' 'Show' 1 1) ''
     Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems @()
-    Assert-True 'empty download list says nothing to download' ([IO.File]::ReadAllText($downloadTmp) -match 'Nothing to download\.')
+    Assert-True 'empty download list says nothing to download' ([IO.File]::ReadAllText($downloadTmp) -match 'Nothing to download\.' -and [IO.File]::ReadAllText($downloadTmp) -notmatch '<li>')
 }
 finally { if (Test-Path -LiteralPath $downloadTmp) { Remove-Item -LiteralPath $downloadTmp -Force } }
 
@@ -873,9 +877,9 @@ Assert-True 'manager refreshes the short download checklist on normal runs only'
      $managerSource.Contains('# Keep the short download checklist fresh on every normal run.'))
 Assert-True 'live and example configs document both missing-media files' `
     ((Get-Content (Join-Path $script:TestRoot 'playlist.config.json') -Raw) -match '"missingMediaLedgerPath"\s*:\s*"LIBRARY-MISSING-DETAILS\.md"' -and
-     (Get-Content (Join-Path $script:TestRoot 'playlist.config.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MISSING\.md"' -and
+     (Get-Content (Join-Path $script:TestRoot 'playlist.config.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MISSING\.html"' -and
      (Get-Content (Join-Path $script:TestRoot 'playlist.config.example.json') -Raw) -match '"missingMediaLedgerPath"\s*:\s*"LIBRARY-MISSING-DETAILS\.md"' -and
-     (Get-Content (Join-Path $script:TestRoot 'playlist.config.example.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MISSING\.md"')
+     (Get-Content (Join-Path $script:TestRoot 'playlist.config.example.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MISSING\.html"')
 # --- Playlist order repair (2026-12-22: Rick and Morty / Saturday Night Live) ---
 $ordShows = @(foreach ($n in 'a','b','c','d','e','f') { [pscustomobject]@{ Identity="ord-$n"; Key="ordk-$n"; Title="Show $n"; SortTitle="Show $n" } })
 function OrdQueue {

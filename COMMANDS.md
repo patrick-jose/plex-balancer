@@ -1193,7 +1193,7 @@ Honest list of what is incomplete or worth knowing:
   section refresh, a saved item with no Plex identity match is moved to
   `state.Missing` with its slot number, written to `LIBRARY-MISSING-DETAILS.md`, and
   left out of the managed copy until it returns. The rest of the queue keeps syncing.
-  The short download checklist `LIBRARY-MISSING.md` is refreshed on every normal run.
+  The short download checklist `LIBRARY-MISSING.html` is refreshed on every normal run.
   On a later run, once Plex lists that identity again, the item is restored to
   its saved slot and the ledger row moves to resolved history. An ambiguous match
   (two library items with the same identity) still pauses writes by design.
@@ -1201,7 +1201,7 @@ Honest list of what is incomplete or worth knowing:
   comes from `missingMediaLedgerPath` in `playlist.config.json`.
 - **Watched elsewhere? Add a manual override.** If an aired episode was watched
   where Plex cannot see it (another device, or before its file was retired), it
-  would otherwise reappear in `LIBRARY-MISSING.md`. Add a `manuallyWatchedEpisodes`
+  would otherwise reappear in `LIBRARY-MISSING.html`. Add a `manuallyWatchedEpisodes`
   entry to the private `playlist.config.json` with `show`, `season`, `episode` and
   the TMDb episode `tmdbId`; the generator then treats it as watched and excludes
   it from the download checklist. Only `tmdbId` is matched. The example config shows

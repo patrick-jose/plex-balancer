@@ -8,7 +8,7 @@
     "episodesPerMovie":  5,
     "cadenceBackfill":  true,
     "missingMediaLedgerPath":  "LIBRARY-MISSING-DETAILS.md",
-    "downloadListPath":  "LIBRARY-MISSING.md",
+    "downloadListPath":  "LIBRARY-MISSING.html",
     "downloadSearchUrl":  "https://example.com/search?q={query}",
     "randomSeed":  20261024,
     "replacements":  [

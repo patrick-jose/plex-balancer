@@ -631,7 +631,7 @@ try {
     # Keep the short download checklist fresh on every normal run. Recovery-only runs
     # skip the release check, so they must not overwrite it with an empty list.
     if (-not $RecoverOnly) {
-        $downloadSetting = [string](Get-PlaylistProp $script:PlaylistCfg 'downloadListPath' 'LIBRARY-MISSING.md')
+        $downloadSetting = [string](Get-PlaylistProp $script:PlaylistCfg 'downloadListPath' 'LIBRARY-MISSING.html')
         $downloadPath = if ([IO.Path]::IsPathRooted($downloadSetting)) { $downloadSetting } else { Join-Path $PSScriptRoot $downloadSetting }
         Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems `
             -SearchUrl ([string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' ''))

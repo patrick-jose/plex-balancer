@@ -39,7 +39,7 @@ logs/state.json
 *.tmp
 
 # Previous copy of the generated missing-media lists, rewritten on every run.
-/LIBRARY-MISSING*.md.bak
+/LIBRARY-MISSING*.bak
 
 # Editor state. Created by whatever editor you opened the folder in, and specific
 # to this machine - it records which commands you have approved. Nobody else wants
