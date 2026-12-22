@@ -493,7 +493,7 @@ function Get-PlaylistEpisodeAvailabilitySummary {
 function Get-PlaylistRounds {
     param([object[]]$Shows, [object[]]$Episodes, [object[]]$Original, [object[]]$Replacements,
         [hashtable]$TvStatus, [int]$Count = 25, [int]$StartRound = 1, [hashtable]$Cursors = @{}, [string[]]$ActiveIds = @(),
-        [string[]]$CycleConsumed = @(), [string[]]$PreserveCursorIds = @())
+        [string[]]$CycleConsumed = @(), [string[]]$PreserveCursorIds = @(), [object[]]$QueueHistory = @())
     $standby = @($Replacements | ForEach-Object { $_.to })
     $active = if ($ActiveIds.Count) { @($Shows | Where-Object { $_.Identity -in $ActiveIds }) } else { @($Shows | Where-Object { $_.Title -notin $standby }) }
     $missingActiveIds = @($ActiveIds | Where-Object { $_ -notin $Shows.Identity })
@@ -550,6 +550,46 @@ function Get-PlaylistRounds {
         # a slot in that cycle's consumed prefix after the roster is repaired.
         $CycleConsumed = @($CycleConsumed | Where-Object { $_ -in $Shows.Identity })
     }
+    # Plex is the source of truth for new library series. A vacant rotation slot
+    # only becomes available when a show from an earlier cycle is over, so TMDb
+    # status decides whether there is room: never assume a silent show is still
+    # awaiting new episodes (that leaves the manager doing nothing forever).
+    # A "new series" is one that has never appeared in the managed queue, which
+    # keeps previously retired shows from being silently re-added and grows the
+    # roster one new series at a time instead of bulk-filling every open slot.
+    $newSeriesAdmissions = @()
+    $vacancies = $Count - $active.Count
+    if ($vacancies -gt 0) {
+        $endedActive = @($active | Where-Object {
+            $st = $TvStatus[$_.Identity]
+            $st -and $st.Known -and $st.Ended
+        })
+        if ($endedActive.Count) {
+            $knownKeys = @($QueueHistory | Where-Object { $_ -and $_.Type -eq 'episode' -and $_.ShowKey } | ForEach-Object { [string]$_.ShowKey } | Where-Object { $_ } | Select-Object -Unique)
+            $knownTitles = @($QueueHistory | Where-Object { $_ -and $_.Type -eq 'episode' -and $_.Show } | ForEach-Object { [string]$_.Show } | Where-Object { $_ } | Select-Object -Unique)
+            $candidates = @($Shows | Where-Object {
+                $_.Identity -notin $active.Identity -and
+                $queue[$_.Identity].Count -gt 0 -and
+                [string]$_.Key -notin $knownKeys -and
+                [string]$_.Title -notin $knownTitles
+            } | Sort-Object @{Expression='AddedAt';Descending=$true}, SortTitle, Identity)
+            $limit = [math]::Min($vacancies, $endedActive.Count)
+            foreach ($candidate in @($candidates | Select-Object -First $limit)) {
+                # Never break alphabetical order mid-cycle: if this cycle already
+                # consumed shows that sort after the candidate, admitting now would
+                # append the candidate at the tail (wrong position). Defer to the
+                # next fresh cycle where the full roster is scheduled alphabetically.
+                $consumedAfter = @($active | Where-Object {
+                    $_.Identity -in $CycleConsumed -and
+                    (($candidate.SortTitle -lt $_.SortTitle) -or ($candidate.SortTitle -eq $_.SortTitle -and $candidate.Identity -lt $_.Identity))
+                })
+                if ($consumedAfter.Count) { continue }
+                $active += $candidate
+                $newSeriesAdmissions += [pscustomobject]@{ From='roster vacancy'; To=$candidate.Title
+                    Round=$StartRound; ManualOverride=$false; NewSeries=$true }
+            }
+        }
+    }
     if (-not $active.Count) {
         $safeCursors = @{}; foreach ($key in $Cursors.Keys) { $safeCursors[$key] = $Cursors[$key] }
         return [pscustomobject]@{ Rounds=@(); ActiveIds=@(); Cursors=$safeCursors; Replacements=@($rosterPromotions)
@@ -559,7 +599,7 @@ function Get-PlaylistRounds {
     if ($active.Count -gt $Count) { throw "Rotation needs $Count active shows; found $($active.Count). Configure standby replacements explicitly." }
     $rounds = @()
     $cursor = @{}; foreach ($k in $Cursors.Keys) { $cursor[$k] = $Cursors[$k] }
-    $retired = @($rosterPromotions)
+    $retired = @($rosterPromotions) + @($newSeriesAdmissions)
     $stop = @()
     [string[]]$consumed = @($CycleConsumed | Where-Object { $_ })
     $number = $StartRound

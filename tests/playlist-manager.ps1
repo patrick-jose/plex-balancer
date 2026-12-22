@@ -189,6 +189,57 @@ $newShowPlan = Get-PlaylistRounds -Shows ($shows + $standby + $newerStandby) -Ep
 Assert-Equal 'newest downloaded show replaces an ended active show despite stale historical gaps' $newShowPlan.Replacements[0].To 'show27'
 Assert-True 'new show starts at its first downloaded unwatched episode' (@($newShowPlan.Rounds[1].Episodes | Where-Object Identity -eq 'newer-episode').Count -eq 1)
 Assert-Equal 'replacement keeps the active roster at 25 shows' @($newShowPlan.ActiveIds).Count 25
+
+# Plex is the source of truth for admitting genuinely new series. A vacant slot
+# only counts as room when TMDb confirms a finished show; previously retired
+# series in the managed queue must not be silently re-added.
+$newPlexSeries = Media 'show26new' 'show'; $newPlexSeries.AddedAt = 999
+$newPlexEpisodes = @(1..3 | ForEach-Object { Media ('new-series-e' + $_) 'episode' $_ $newPlexSeries.Key })
+$active24Ids = @($shows | Select-Object -First 24 | ForEach-Object Identity)
+$finishedActive = @{}
+$finishedActive[$shows[0].Identity] = [pscustomobject]@{ Known=$true; Ended=$true; Final=10003; Missing=@(); Future=@(); NextAirDate='' }
+$returningActive = @{}
+$returningActive[$shows[0].Identity] = [pscustomobject]@{ Known=$true; Ended=$false; Final=10003; Missing=@(); Future=@(); NextAirDate='' }
+$newSeriesShows = @($shows) + @($newPlexSeries)
+$newSeriesEps = @($episodes) + @($newPlexEpisodes)
+$admitted = Get-PlaylistRounds -Shows $newSeriesShows -Episodes $newSeriesEps -Original @() -Replacements @() -TvStatus $finishedActive -ActiveIds $active24Ids -QueueHistory @($episodes)
+Assert-Equal 'a new Plex series is admitted into a vacant rotation slot' $admitted.Replacements[0].To 'show26new'
+Assert-True 'new series admission is flagged as such' $admitted.Replacements[0].NewSeries
+Assert-Equal 'admission grows the active roster to the rotation size' @($admitted.ActiveIds).Count 25
+Assert-True 'the admitted series contributes its first local episode' (@($admitted.Rounds | ForEach-Object Episodes | Where-Object Identity -eq 'new-series-e1').Count -eq 1)
+Assert-Equal 'existing shows keep their alphabetical head' $admitted.Rounds[0].Episodes[0].ShowKey 'show01'
+$noFinishedShow = Get-PlaylistRounds -Shows $newSeriesShows -Episodes $newSeriesEps -Original @() -Replacements @() -TvStatus $returningActive -ActiveIds $active24Ids -QueueHistory @($episodes)
+Assert-Equal 'no new series is admitted without a confirmed ended show' @($noFinishedShow.Replacements).Count 0
+Assert-Equal 'the roster stays short when no active show is finished' @($noFinishedShow.ActiveIds).Count 24
+$alreadyQueued = Get-PlaylistRounds -Shows $newSeriesShows -Episodes $newSeriesEps -Original @() -Replacements @() -TvStatus $finishedActive -ActiveIds $active24Ids -QueueHistory $newSeriesEps
+Assert-Equal 'a series already in the managed queue is not re-admitted' @($alreadyQueued.Replacements).Count 0
+$secondNewSeries = Media 'show27new' 'show'; $secondNewSeries.AddedAt = 1
+$secondNewEps = @(1..3 | ForEach-Object { Media ('second-new-e' + $_) 'episode' $_ $secondNewSeries.Key })
+$twoCandidates = Get-PlaylistRounds -Shows (@($shows) + @($newPlexSeries) + @($secondNewSeries)) -Episodes (@($episodes) + @($newPlexEpisodes) + @($secondNewEps)) -Original @() -Replacements @() -TvStatus $finishedActive -ActiveIds $active24Ids -QueueHistory @($episodes)
+Assert-Equal 'only one new series is admitted per vacant slot' @($twoCandidates.Replacements | Where-Object { $_.NewSeries }).Count 1
+Assert-Equal 'the newest available Plex series is preferred' (@($twoCandidates.Replacements | Where-Object { $_.NewSeries })[0].To) 'show26new'
+$active23Ids = @($shows | Select-Object -First 23 | ForEach-Object Identity)
+$stuckCycle = Get-PlaylistRounds -Shows $newSeriesShows -Episodes $newSeriesEps -Original @() -Replacements @() -TvStatus $finishedActive -ActiveIds $active23Ids -StartRound 8 -CycleConsumed $active23Ids -QueueHistory @($episodes)
+Assert-Equal 'a new series unsticks a fully consumed short cycle' @($stuckCycle.Rounds).Count 1
+# Mid-cycle admission must not break alphabetical order: if any show that sorts
+# after the candidate was already consumed this cycle, deferring avoids appending
+# the candidate at the tail (wrong position). It will be admitted on the next
+# fresh cycle where the full roster is scheduled alphabetically.
+$zShow = Media 'show-z' 'show'; $zShow.Title = 'Zebra'; $zShow.SortTitle = 'Zebra'; $zShow.AddedAt = 1
+$zEps = @(1..2 | ForEach-Object { Media ('z-e' + $_) 'episode' $_ $zShow.Key })
+$alphaNew = Media 'alpha-new' 'show'; $alphaNew.AddedAt = 999; $alphaNew.Title = 'Timberlake'; $alphaNew.SortTitle = 'Timberlake'
+$alphaEps = @(1..2 | ForEach-Object { Media ('alpha-new-e' + $_) 'episode' $_ $alphaNew.Key })
+$midShows = @($shows | Select-Object -First 22) + @($zShow) + @($alphaNew)
+$midEps = @($episodes | Where-Object { $_.ShowKey -in @($shows | Select-Object -First 22 | ForEach-Object Key) }) + @($zEps) + @($alphaEps)
+$midActive = @($midShows | Where-Object { $_.Identity -ne $alphaNew.Identity } | ForEach-Object Identity) # 23 shows, Zebra is last alpha
+$midConsumed = $midActive # Zebra already consumed -> Timberlake would be out of order
+$midStatus = @{}
+$midStatus[$shows[0].Identity] = [pscustomobject]@{ Known=$true; Ended=$true; Final=10003; Missing=@(); Future=@(); NextAirDate='' }
+$midHistory = @($midEps | Where-Object { $_.ShowKey -ne $alphaNew.Key })
+$mid = Get-PlaylistRounds -Shows $midShows -Episodes $midEps -Original @() -Replacements @() -TvStatus $midStatus -ActiveIds $midActive -StartRound 8 -CycleConsumed $midConsumed -QueueHistory $midHistory
+Assert-Equal 'mid-cycle new series that would break alphabetical order is deferred' @($mid.Replacements | Where-Object { $_.NewSeries }).Count 0
+Assert-Equal 'deferred mid-cycle admission schedules no out-of-order episode' @($mid.Rounds).Count 0
+Assert-Equal 'the newly scheduled episode belongs to the new Plex series' $stuckCycle.Rounds[0].Episodes[0].Identity 'new-series-e1'
 $slotQueue = @((Media 'slot-episode-1' 'episode' 1 'show01'), (Media 'slot-missing-a'), (Media 'slot-episode-2' 'episode' 2 'show02'), (Media 'slot-missing-b'))
 $slotMovies = @($slotQueue | Where-Object Type -eq 'movie')
 $slotRepair = Replace-PlaylistMissingMovieSlots -Queue $slotQueue -MovieOrder $slotMovies -MissingIdentities @('slot-missing-a','slot-missing-b') -Replacements @((Media 'slot-replacement-a'),(Media 'slot-replacement-b'))

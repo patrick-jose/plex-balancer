@@ -576,9 +576,14 @@ try {
                 $preserveCursorIds = @($shows | Where-Object { [string]$_.Key -in $baseEpisodeShowKeys } | ForEach-Object Identity | Where-Object { $_ })
             }
         }
-        $newRounds = Get-PlaylistRounds -Shows $shows -Episodes $episodes -Original $original -Replacements @($script:PlaylistCfg.replacements) -TvStatus $status -Cursors $cursors -ActiveIds $activeIds -StartRound $cycleNumber -CycleConsumed $cycleConsumed -PreserveCursorIds $preserveCursorIds
+        $newRounds = Get-PlaylistRounds -Shows $shows -Episodes $episodes -Original $original -Replacements @($script:PlaylistCfg.replacements) -TvStatus $status -Cursors $cursors -ActiveIds $activeIds -StartRound $cycleNumber -CycleConsumed $cycleConsumed -PreserveCursorIds $preserveCursorIds -QueueHistory @($state.BaseQueue)
         foreach ($reason in $newRounds.Stop) { Add-PlaylistAlert ('round-shortage-' + $reason.Split(':')[0]) $reason }
-        foreach ($change in $newRounds.Replacements) { Add-PlaylistAlert ('replacement-' + $change.From) ("Round $($change.Round): $($change.From) replaced by $($change.To). Manual override: $($change.ManualOverride).") }
+        foreach ($change in $newRounds.Replacements) {
+            if (Get-PlaylistProp $change 'NewSeries' $false) {
+                Add-PlaylistAlert ('new-series-' + $change.To) ("Round $($change.Round): new Plex series '$($change.To)' admitted into a vacant rotation slot freed by a finished show.")
+            }
+            else { Add-PlaylistAlert ('replacement-' + $change.From) ("Round $($change.Round): $($change.From) replaced by $($change.To). Manual override: $($change.ManualOverride).") }
+        }
         $rounds += @($newRounds.Rounds)
         # Keep the user's existing random movie choices as the initial draw order.
         # They are preferences, NOT permission to append the whole copied tail.
