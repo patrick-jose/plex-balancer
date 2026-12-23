@@ -132,7 +132,16 @@ function Get-PlaylistReviewSection {
     $data = [ordered]@{ applied = $Review.Applied; left = $Review.Left; kept = @(& $brief $Review.Kept); removed = @(& $brief $Review.Removed) }
     if (-not $ofMovies) { $data.script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'justwatch-export.js'), [Text.Encoding]::UTF8) }
     $json = (ConvertTo-Json -InputObject $data -Depth 5 -Compress).Replace('<', '\u003c')
-    $html = @("<section id=`"$id`" class=`"review-box`" data-kind=`"$($Review.Kind)`" hidden><div class=`"head`"><p id=`"$id-count`" role=`"status`"></p><progress id=`"$id-day`" class=`"review-day`" " + 'max="15" value="0" aria-label="Reviewed today"></progress></div>')
+    # justwatch_sync.py waits 4 hours after an error. A refused sign-in needs the user instead.
+    $problem = [string](Get-PlaylistProp $Review.Sync 'Error' ''); $tried = ''; $retry = 'It tries again about 4 hours after the error.'
+    if ($problem) {
+        $attempt = Get-PlaylistProp $Review.Sync 'LastAttempt' ''
+        $stamp = { param($Time) $Time.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) }
+        if ($attempt) { try { $tried = & $stamp ([datetime]$attempt); $retry = "It tries again on the first hourly run after $(& $stamp ([datetime]$attempt).AddHours(4))." } catch { } }
+        if ($problem.Contains('-Setup')) { $retry = 'Trying again cannot fix this: run justwatch-sync.ps1 -Setup, then the next hourly run syncs again.' }
+    }
+    $warning = if ($problem) { "<p class=`"sync-warning`" role=`"alert`">JustWatch sync is failing. $(& $Encode $retry)</p>" } else { '' }
+    $html = @("<section id=`"$id`" class=`"review-box`" data-kind=`"$($Review.Kind)`" hidden><div class=`"head`"><p id=`"$id-count`" role=`"status`"></p><progress id=`"$id-day`" class=`"review-day`" " + 'max="15" value="0" aria-label="Reviewed today"></progress>' + $warning + '</div>')
     $html += '<ul class="review">'
     foreach ($item in $Review.Items) {
         $facts = ''; $length = ''; $state = ''; $people = ''
@@ -172,18 +181,17 @@ function Get-PlaylistReviewSection {
     $html += "</ul><div id=`"$id-done`" class=`"review-done`" tabindex=`"-1`" hidden>" + '<strong></strong><p></p><button type="button">Continue reviewing</button></div>'
     $html += "<p class=`"review-keys`"><button type=`"button`" class=`"drop`" id=`"$id-undo`" hidden>Undo</button><span class=`"date`">Keys: K keep, $(if ($ofMovies) { 'D add to downloads' } else { 'C consider next' }), R remove, N not sure, U undo</span></p>"
     $html += "<div class=`"review-lists`"><details id=`"$id-kept`">" + '<summary><strong>Kept</strong><span class="date"></span></summary><ul class="rows"></ul></details>'
-    $error = [string](Get-PlaylistProp $Review.Sync 'Error' '')
-    $about = if ($Review.Sync -and -not $error) {
+    $byHand = 'Copy the cleanup, open your signed-in JustWatch list, press F12, paste it in the Console and press Enter. It asks how many to remove, then saves a fresh list that the next hourly run reads.'
+    $about = if ($problem) {
+        "Automatic removal failed$(if ($tried) { " on $tried" }): $($problem.TrimEnd('.')). $retry Your answers are saved." + $(if (-not $ofMovies) { " Meanwhile, by hand: $byHand" })
+    }
+    elseif ($Review.Sync) {
         $last = ([string](Get-PlaylistProp $Review.Sync 'LastSuccess' '')) -replace 'T(\d\d:\d\d).*', ' $1'
-        'They are removed from JustWatch by themselves, on the next hourly run after your answer. Until then you can change your mind here. ' + $(if ($last) { "Last synced: $last." } else { 'The first sync has not run yet.' })
+        'They are removed from JustWatch by themselves, on the next hourly run after your answer. Until then you can change your mind here. If JustWatch returns an error, it tries again about 4 hours later. ' + $(if ($last) { "Last synced: $last." } else { 'The first sync has not run yet.' })
     }
-    elseif ($ofMovies) {
-        if ($error) { "Automatic removal is failing and is tried again every few hours: $error" } else { 'They are removed from JustWatch by themselves once justwatch-sync.ps1 -Setup has saved your sign-in.' }
-    }
-    else {
-        $(if ($error) { "Automatic removal is failing: $error. Meanwhile, by hand: " } else { 'These are still on JustWatch. ' }) + 'Copy the cleanup, open your signed-in JustWatch list, press F12, paste it in the Console and press Enter. It asks how many to remove, then saves a fresh list that the next hourly run reads.'
-    }
-    $manual = if ($Review.Sync -and -not $error) { ' hidden' } else { '' }
+    elseif ($ofMovies) { 'They are removed from JustWatch by themselves once justwatch-sync.ps1 -Setup has saved your sign-in.' }
+    else { "These are still on JustWatch. $byHand" }
+    $manual = if ($Review.Sync -and -not $problem) { ' hidden' } else { '' }
     $html += "<details id=`"$id-removed`"><summary><strong>Waiting to leave JustWatch</strong><span class=`"date`"></span></summary><p class=`"facts`">$(& $Encode $about)</p>"
     # The script to paste by hand only knows the shows.
     if (-not $ofMovies) { $html[-1] += "<p$manual>" + '<button type="button" class="drop" id="review-copy">Copy JustWatch cleanup</button> <span class="date" role="status"></span></p>' }
@@ -199,6 +207,7 @@ $script:PlaylistReviewStyle = @'
 .review-tabs [aria-pressed=true] { background: color-mix(in srgb, var(--tint) 40%, var(--bg)); border-color: var(--tint); color: var(--text); }
 .review-tabs span { margin-left: 10px; font-weight: 400; }
 .review-tabs ~ .review-box > .head { margin-top: 0; }
+.head .sync-warning { flex-basis: 100%; color: var(--accent); font-weight: 600; }
 .review-day { width: 200px; height: 12px; margin-left: auto; accent-color: var(--fill); }
 .review { max-width: 900px; margin: 0 auto; }
 .review .cand { min-height: 420px; }

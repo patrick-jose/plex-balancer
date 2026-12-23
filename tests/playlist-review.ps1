@@ -111,6 +111,21 @@ try {
     Assert-True 'a movie shows its year, length and people' ($filmText.Contains('2h05') -and $filmText.Contains('Directed by Ana, with Bia, Caio') -and $filmText.Contains('Film &lt;2&gt;') -and $filmText.Contains('Out 2999-01-02'))
     Assert-True 'movies in Plex, watched or already listed say so' ($filmText.Contains('Already in your Plex library') -and $filmText.Contains('You watched it on Plex') -and $filmText.Contains('Already in your download list') -and ([regex]::Matches($filmText, ' data-known')).Count -eq 3)
     Assert-True 'the script to paste by hand stays with the shows' (([regex]::Matches($filmText, 'id="(movie-)?review-copy"')).Count -eq 1)
+    # A failing sync says so above the card, with the next try, on both tabs.
+    Assert-True 'a healthy sync shows no warning' (-not $synced.Contains('class="sync-warning"') -and $synced.Contains('it tries again about 4 hours later'))
+    $failing = {
+        param($Message)
+        $r.Sync = [pscustomobject]@{ Error = $Message; LastAttempt = '2026-01-02T22:09:07' }
+        $films.Sync = $r.Sync
+        Write-PlaylistDownloadList -Path $page -Review $r -MovieReview $films
+        [IO.File]::ReadAllText($page)
+    }
+    $failed = & $failing 'JustWatch <down>'
+    Assert-Equal 'a failing sync warns on both tabs' ([regex]::Matches($failed, 'class="sync-warning"[^>]*>JustWatch sync is failing\. It tries again on the first hourly run after 2026-01-03 02:09\.')).Count 2
+    Assert-Equal 'the details give the error and when it happened' ([regex]::Matches($failed, 'failed on 2026-01-02 22:09: JustWatch &lt;down&gt;\. It tries again')).Count 2
+    Assert-True 'while it fails the shows keep the manual cleanup' ($failed.Contains('Meanwhile, by hand: Copy the cleanup') -and $failed -match '</p><p><button type="button" class="drop" id="review-copy"')
+    $refused = & $failing 'JustWatch no longer accepts the saved sign-in: run justwatch-sync.ps1 -Setup again'
+    Assert-True 'a refused sign-in asks for the setup, not for patience' (([regex]::Matches($refused, 'class="sync-warning"[^>]*>JustWatch sync is failing\. Trying again cannot fix this: run justwatch-sync\.ps1 -Setup')).Count -eq 2 -and -not $refused.Contains('It tries again'))
     & $answer @()
 
     $import = Join-Path $script:TestRoot 'justwatch-import.ps1'
