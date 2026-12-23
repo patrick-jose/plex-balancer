@@ -3,6 +3,7 @@
 . (Join-Path $PSScriptRoot 'playlist-series.ps1')
 . (Join-Path $PSScriptRoot 'playlist-review.ps1')
 . (Join-Path $PSScriptRoot 'playlist-starwars.ps1')
+. (Join-Path $PSScriptRoot 'playlist-storage.ps1')
 function Get-PlaylistProp {
     param($Object, [string]$Name, $Default = $null)
     if ($null -eq $Object) { return $Default }
@@ -551,7 +552,7 @@ function Get-PlaylistDriveSpace {
 }
 
 function Write-PlaylistDownloadList {
-    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '', $Shows = $null, $Review = $null, $StarWars = $null, $Cycle = $null, $MovieReview = $null)
+    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '', $Shows = $null, $Review = $null, $StarWars = $null, $Cycle = $null, $MovieReview = $null, $Storage = $null)
     $items = @($DownloadItems | Sort-Object Show, Season, Episode)
     # Never sort these: the order of the user's note is their download priority.
     $movieItems = @(if ($Movies) { $Movies.Missing })
@@ -601,7 +602,7 @@ function Write-PlaylistDownloadList {
         return ($facts -join ' &middot; ').Replace('&middot;', [string][char]0xB7)
     }
     $summary = @(); $body = @(); $signal = ''
-    # Every area of the page is a block with its own color, symbol and name. Areas are divs: sections are the parts inside.
+    # Every area of the page is a block with its own symbol and name. Areas are divs: sections are the parts inside.
     $areaIcons = @{
         storage = '<path d="M4 6h16v5H4zM4 13h16v5H4zM7 8.5h.01M7 15.5h.01"/>'; review = '<path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M9 15l2 2 4-4"/>'
         movies = '<path d="M4 5h16v14H4zM8 5v14M16 5v14M4 12h4M16 12h4"/>'; series = '<path d="M3 8h18v12H3zM8 3l4 5 4-5"/>'
@@ -609,6 +610,8 @@ function Write-PlaylistDownloadList {
     }
     $icon = { param($Area) "<svg viewBox=`"0 0 24 24`" aria-hidden=`"true`">$($areaIcons[$Area])</svg>" }
     $openArea = { param($Area, $Name, $Id = "area-$Area") "<div class=`"area`" id=`"$Id`" data-area=`"$Area`" role=`"region`" aria-label=`"$Name`"><div class=`"area-name`">$(& $icon $Area)<h2>$Name</h2></div>" }
+    # The arrow to the next area is only known once all areas are.
+    $closeArea = { param($Area) "<!--after $Area--></div>" }
 
     $candidates = @(if ($Shows) { $Shows.Items })
     if ($Review -or $MovieReview) {
@@ -616,7 +619,7 @@ function Write-PlaylistDownloadList {
         if ($Review -and $MovieReview) { $body += '<div class="review-tabs" id="review-tabs" role="group" aria-label="What to review"></div>' }
         if ($Review) { $body += Get-PlaylistReviewSection -Review $Review -ConsideredIds @($candidates | ForEach-Object Id) -Encode $encode -Poster $poster -Scores $scores }
         if ($MovieReview) { $body += Get-PlaylistReviewSection -Review $MovieReview -ConsideredIds @($movieItems | ForEach-Object { ([string]$_.Id).Replace('tmdb://', '') }) -Encode $encode -Poster $poster -Scores $scores }
-        $body += '</div>'
+        $body += & $closeArea 'review'
     }
 
     # Shown first in the Shows area: they can be downloaded at any time, light or no light.
@@ -690,6 +693,7 @@ function Write-PlaylistDownloadList {
     }
 
     if ($movieItems.Count) {
+        $body += Get-PlaylistMovieGlance -Movies $movieItems -Encode $encode -AverageSize $(if ($Storage -and $Storage.MovieCount) { $Storage.MovieSize / $Storage.MovieCount } else { 0 })
         $later = @($movieItems | Where-Object { $_ -notin $now })
         $body += '</div>'
         if ($later.Count) {
@@ -710,7 +714,7 @@ function Write-PlaylistDownloadList {
         }
         $body += '</div>'
     }
-    if ($Movies) { $body += '</div>' }
+    if ($Movies) { $body += & $closeArea 'movies' }
     $needsShows = $Cycle -and $Cycle.Needed -gt 0
     $hasSeries = $episodes.Count -or $needsShows -or ($Shows -and ($candidates.Count -or $Shows.Unmatched.Count))
     if ($hasSeries) { $body += @(& $openArea 'series' 'Shows') + $episodes }
@@ -718,9 +722,9 @@ function Write-PlaylistDownloadList {
     if ($Shows -and ($candidates.Count -or $Shows.Unmatched.Count)) {
         $body += Get-PlaylistShowsSection -Wanted $Shows -SearchUrl $SearchUrl -Encode $encode -Poster $poster -Scores $scores
     }
-    if ($hasSeries) { $body += '</div>' }
-    if ($StarWars) { $body += (& $openArea 'starwars' 'Star Wars') + (Get-PlaylistStarWarsSection -Saga $StarWars -SearchUrl $SearchUrl -Encode $encode -Poster $poster -Scores $scores) + '</div>' }
-    # In the order of the page, each in the color of its area.
+    if ($hasSeries) { $body += & $closeArea 'series' }
+    if ($StarWars) { $body += (& $openArea 'starwars' 'Star Wars') + (Get-PlaylistStarWarsSection -Saga $StarWars -SearchUrl $SearchUrl -Encode $encode -Poster $poster -Scores $scores) + (& $closeArea 'starwars') }
+    # In the order of the page.
     $jumps = @(
         if ($Review -or $MovieReview) { , @('review', '#area-review', 'Daily review') }
         if ($Movies) { , @('movies', '#area-movies', 'Movies') }
@@ -732,23 +736,17 @@ function Write-PlaylistDownloadList {
     if ($MovieNote) { $notes += $MovieNote }
     if ($summary.Count) { $summary[0] = 'To download: ' + $summary[0] } else { $summary = @('Nothing to download'); $body += '<p class="empty">Everything released is in your library or already watched.</p>' }
 
-    $space = ''
-    if (@($Drives | Where-Object { $_ }).Count) {
-        $space = '<ul class="drives" aria-label="Free space">' + (-join @($Drives | Where-Object { $_ -and $_.Total } | ForEach-Object {
-            $used = [int][math]::Round(100 * (1 - $_.Free / $_.Total))
-            $free = if ($_.Free -ge 1TB) { ($_.Free / 1TB).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) + ' TB' } else { '{0:0} GB' -f ($_.Free / 1GB) }
-            # Same colors as the traffic light: green has room, amber is filling up, red is nearly full.
-            $level = if ($used -ge 95) { 'full' } elseif ($used -ge 80) { 'filling' } else { 'room' }
-            "<li data-level=`"$level`" title=`"$used% used`"><span>$($_.Letter): <strong>$free</strong> free</span><i><u style=`"width:$used%`"></u></i><span class=`"date`">$used% used</span></li>"
-        })) + '</ul>'
-    }
     # Space decides what can be downloaded, so it comes before everything else.
-    $top = if ($signal -or $space) { (& $openArea 'storage' 'Storage') + "<section class=`"top`">$signal$space</section></div>" } else { '' }
+    $top = if ($signal -or @($Drives | Where-Object { $_ }).Count) { (& $openArea 'storage' 'Storage') + (Get-PlaylistStorageSection -Storage $Storage -Drives $Drives -Signal $signal -StartGB $MovieStartGB -Encode $encode) + '</div>' } else { '' }
+    $down = { param($Next) if ($Next) { "<a class=`"down`" href=`"$($Next[1])`" title=`"Go to $($Next[2])`" aria-label=`"Go to $($Next[2])`"><svg viewBox=`"0 0 24 24`" aria-hidden=`"true`"><path d=`"M12 4v15M5 12.5l7 7 7-7`"/></svg></a>" } }
+    $areas = $body -join "`n"
+    for ($i = 0; $i -lt $jumps.Count; $i++) { $areas = $areas.Replace("<!--after $($jumps[$i][0])-->", [string](& $down $(if ($i + 1 -lt $jumps.Count) { $jumps[$i + 1] }))) }
+    $firstDown = if ($jumps.Count) { & $down $jumps[0] } else { '' }
     $style = @'
-:root { color-scheme: light dark; --bg: #eef1f5; --card: #fff; --line: #d3d9e2; --text: #171b22; --muted: #566072; --accent: #8a5a00; --fill: #e5a00d; --on: #1a1300; --art: #cfd6e0; }
-@media (prefers-color-scheme: dark) { :root { --bg: #11151b; --card: #1a2029; --line: #2d3643; --text: #edf0f5; --muted: #9ba6b7; --accent: #f0b435; --art: #2a3340; } }
+/* The colors of Plex's own web app, app.plex.tv, which is always dark. */
+:root { color-scheme: dark; --bg: #1f1f1f; --card: #282828; --line: #ffffff2e; --text: #eee; --muted: #ffffff99; --accent: #e5a00d; --fill: #e5a00d; --focus: #f3b125; --on: #1c1c1c; --art: #282a2d; --control: #ffffff1a; --control-hover: #ffffff2e; --good: #4db288; --bad: #f93706; --info: #8af; }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+body { margin: 0; background: linear-gradient(160deg, #1c1c1c, #272727) fixed var(--bg); color: var(--text); font: 16px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 main { max-width: 1120px; margin: 0 auto; padding: 32px 20px 48px; }
 h1, h2, summary strong { font-family: Bahnschrift, "Segoe UI", system-ui, sans-serif; font-weight: 600; line-height: 1.15; }
 h1 { margin: 0; font-size: 40px; }
@@ -761,27 +759,23 @@ header p, .head p, .date, .facts, footer { margin: 0; color: var(--muted); }
 .top { display: flex; flex-direction: column; align-items: center; gap: 20px; }
 .drives { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 24px; font-size: 14px; }
 .drives i { display: block; width: 104px; height: 8px; margin-top: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
-.drives u { display: block; height: 100%; border-radius: 4px; background: #0ca30c; }
+.drives u { display: block; height: 100%; border-radius: 4px; background: var(--good); }
 .drives .date { font-size: 12px; }
-[data-level=filling] u { background: #fab219; }
-[data-level=full] u { background: #d03b3b; }
+[data-level=filling] u { background: var(--fill); }
+[data-level=full] u { background: #c72c05; }
 .head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 32px 0 16px; }
 .head h2 { font-size: 21px; }
-.area { --tint: var(--muted); margin-bottom: 32px; padding: 0 24px 24px; background: color-mix(in srgb, var(--tint) 7%, var(--bg)); border: 1px solid color-mix(in srgb, var(--tint) 45%, var(--bg)); border-radius: 16px; scroll-margin-top: 16px; }
-[data-area=storage] { --tint: #1b9e8f; }
-[data-area=review] { --tint: #d6528a; }
-[data-area=movies] { --tint: #d98a00; }
-[data-area=starwars] { --tint: #8a63e6; }
-[data-area=series] { --tint: #2f80e0; }
-.area-name { display: flex; align-items: center; gap: 14px; margin: 0 -24px 24px; padding: 12px 24px; background: color-mix(in srgb, var(--tint) 24%, var(--bg)); border-radius: 15px 15px 0 0; }
+.area { margin-bottom: 32px; padding: 0 24px 24px; background: #0000004d; border: 1px solid #ffffff0d; border-radius: 16px; scroll-margin-top: 16px; }
+.area-name svg, nav svg { color: var(--accent); }
+.area-name { display: flex; align-items: center; gap: 14px; margin: 0 -24px 24px; padding: 12px 24px; background: #00000099; border-radius: 15px 15px 0 0; }
 .area-name h2 { font-size: 30px; }
 /* The review needs its script; without it there is nothing to show. */
 .area:has(> .review-box):not(:has(> .review-box:not([hidden]))) { display: none; }
 .area svg, nav svg { flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .area-name + section > .head, .area-name + .board .round > .head, .area-name + .board #later > .head { margin-top: 0; }
 nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 12px; }
-nav a { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; background: color-mix(in srgb, var(--tint) 24%, var(--bg)); border: 1px solid color-mix(in srgb, var(--tint) 45%, var(--bg)); border-radius: 24px; color: var(--text); text-decoration: none; }
-nav a:hover { border-color: var(--tint); }
+nav a { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--control); border-radius: 24px; color: var(--text); text-decoration: none; }
+nav a:hover { background: var(--control-hover); }
 nav svg { width: 18px; height: 18px; }
 #shows, #cycle { scroll-margin-top: 16px; }
 .to-show { display: inline-block; margin-top: 8px; color: var(--accent); }
@@ -791,22 +785,23 @@ nav svg { width: 18px; height: 18px; }
 .light { display: flex; align-items: center; gap: 20px; }
 .light strong { display: block; font-size: 22px; line-height: 1.3; }
 .light div span { color: var(--muted); font-size: 14px; }
-.lamps { display: flex; gap: 6px; flex: none; padding: 9px; border-radius: 24px; background: #11151b; }
-.lamps i { width: 30px; height: 30px; border-radius: 50%; background: #39424f; }
-[data-light=stop] .lamps i:nth-child(1) { background: #ff5247; box-shadow: 0 0 10px #ff5247; }
-[data-light=busy] .lamps i:nth-child(2) { background: #ffc233; box-shadow: 0 0 10px #ffc233; }
-[data-light=go] .lamps i:nth-child(3) { background: #3ddc7a; box-shadow: 0 0 10px #3ddc7a; }
+.lamps { display: flex; gap: 6px; flex: none; padding: 9px; border-radius: 24px; background: #000; }
+.lamps i { width: 30px; height: 30px; border-radius: 50%; background: #3f4245; }
+[data-light=stop] .lamps i:nth-child(1) { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
+[data-light=busy] .lamps i:nth-child(2) { background: var(--fill); box-shadow: 0 0 10px var(--fill); }
+[data-light=go] .lamps i:nth-child(3) { background: var(--good); box-shadow: 0 0 10px var(--good); }
 .cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px; }
 .card { display: flex; flex-direction: column; min-width: 0; }
 .art { position: relative; aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; background: var(--art); }
 .art img, .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .noposter { display: grid; place-items: center; height: 100%; color: var(--muted); font: 600 32px Bahnschrift, sans-serif; }
 .thumb .noposter { font-size: 16px; }
-.fresh { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 4px; background: #11151b; color: #fff; font-size: 13px; }
+.fresh { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 4px; background: #000c; color: #fff; font-size: 13px; }
 .facts { font-size: 14px; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 10px; }
 .acts > *, .rows .go { min-height: 36px; padding: 6px 12px; border-radius: 6px; font: inherit; font-size: 14px; text-decoration: none; cursor: pointer; }
 .acts .go { background: var(--fill); color: var(--on); font-weight: 600; }
+.acts .go:hover { background: var(--focus); }
 .landed .art img { opacity: .45; }
 .landed .art::after { content: "\2713"; position: absolute; inset: 0; margin: auto; width: 56px; height: 56px; border-radius: 50%; background: var(--fill); color: var(--on); font: 700 30px/56px "Segoe UI", sans-serif; text-align: center; }
 .shows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 16px; }
@@ -838,7 +833,6 @@ details[open] .names { visibility: hidden; }
 .scores i { margin-right: 5px; padding: 1px 5px; border-radius: 3px; font-size: 11px; font-style: normal; font-weight: 700; }
 .imdb { background: #f5c518; color: #000; }
 .scores a, .scores span { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
-.scores a:hover { text-decoration: underline; }
 .scores img { width: 18px; height: 18px; margin-right: 4px; }
 .what .title { font-weight: 600; }
 .rows .go { color: var(--accent); border: 1px solid var(--line); }
@@ -851,10 +845,10 @@ details[open] .names { visibility: hidden; }
 .tools [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: var(--on); font-weight: 600; }
 .tools select { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; font-size: 14px; }
 .cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: 24px; }
-/* Dark in both themes: the text lies on the show's own poster, out of focus. */
-.cand { --text: #fff; --muted: #ccd3de; --line: rgb(255 255 255 / .18); position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 28px; padding: 24px; background: #1c222b; color: var(--text); border-radius: 16px; scroll-margin-top: 16px; }
+/* The text lies on the show's own poster, out of focus. */
+.cand { --text: #fff; --muted: #fffc; position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 28px; padding: 24px; background: #1c1c1c; color: var(--text); border-radius: 16px; scroll-margin-top: 16px; }
 .cand::before { content: ""; position: absolute; z-index: -2; inset: -48px; background: var(--poster) center / cover; filter: blur(30px) saturate(1.5); }
-.cand::after { content: ""; position: absolute; z-index: -1; inset: 0; background: linear-gradient(100deg, rgb(10 13 18 / .5), rgb(10 13 18 / .78) 40%); }
+.cand::after { content: ""; position: absolute; z-index: -1; inset: 0; background: linear-gradient(100deg, rgb(0 0 0 / .5), rgb(0 0 0 / .75) 40%); }
 .cand:target { outline: 3px solid var(--fill); }
 .cand .thumb { aspect-ratio: 2 / 3; align-self: start; border-radius: 10px; overflow: hidden; background: rgb(255 255 255 / .1); box-shadow: 0 12px 32px rgb(0 0 0 / .5); }
 .cand .what { display: flex; flex-direction: column; }
@@ -864,13 +858,13 @@ details[open] .names { visibility: hidden; }
 .cand .scores { font-size: 16px; }
 .phase { padding: 3px 12px; border-radius: 20px; background: rgb(0 0 0 / .4); font-size: 14px; }
 .phase::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: var(--muted); }
-.phase[data-phase=finished]::before { background: #3ddc7a; }
-.phase[data-phase=coming]::before, .phase[data-phase=airing]::before, .phase[data-phase=soon]::before { background: #6cb0ff; }
-.phase[data-phase=canceled]::before { background: #ff6b61; border-radius: 2px; }
+.phase[data-phase=finished]::before { background: var(--good); }
+.phase[data-phase=coming]::before, .phase[data-phase=airing]::before, .phase[data-phase=soon]::before { background: var(--info); }
+.phase[data-phase=canceled]::before { background: var(--bad); border-radius: 2px; }
 .next { margin-top: 18px; }
-.next strong { margin-right: 10px; font-size: 18px; color: #ffcf66; }
+.next strong { margin-right: 10px; font-size: 18px; color: var(--accent); }
 .next i { display: block; height: 4px; margin: 8px 0 6px; border-radius: 2px; background: rgb(255 255 255 / .22); overflow: hidden; }
-.next u { display: block; height: 100%; border-radius: 2px; background: #ffcf66; }
+.next u { display: block; height: 100%; border-radius: 2px; background: var(--fill); }
 .plot { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .cand .plot, .cand .news { margin-top: 16px; font-size: 15px; }
 .news p + p, .news details p { margin-top: 8px; }
@@ -886,8 +880,8 @@ details[open] .names { visibility: hidden; }
 .cand .drop { margin-left: auto; padding: 6px 14px; border-color: transparent; border-radius: 20px; background: none; color: var(--muted); }
 .cand .drop:hover { background: rgb(255 255 255 / .14); color: var(--text); }
 #shows-pending:not(:empty) { margin-bottom: 20px; }
-.cand .main { background: #ffcf66; color: #1a1300; }
-.cand .main:hover { background: #ffdf99; }
+.cand .main { background: var(--fill); color: var(--on); }
+.cand .main:hover { background: var(--focus); }
 .more { margin-top: 16px; }
 .soon { color: var(--muted); font-size: 14px; }
 .rows .go:hover { border-color: var(--fill); }
@@ -923,7 +917,7 @@ footer p { margin: 0 0 4px; }
 @media (min-width: 3000px) { main { zoom: 1.4; } }
 @media (max-width: 860px) { .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); } #find { margin-left: 0; width: 100%; } }
 @media (max-width: 620px) { main { padding: 16px 10px 32px; } .area { padding: 0 14px 16px; } .area-name { margin: 0 -14px 18px; padding: 10px 14px; } #adder { flex-wrap: wrap; margin-left: 0; } #later .rows li { display: flex; flex-wrap: wrap; } #later .thumb { width: 40px; } #later .what { flex: 1 1 calc(100% - 60px); } }
-'@ + $script:PlaylistReviewStyle + $script:PlaylistStarWarsStyle
+'@ + $script:PlaylistReviewStyle + $script:PlaylistStarWarsStyle + $script:PlaylistStorageStyle
     $code = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'playlist-review.js'), [Text.Encoding]::UTF8) + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'playlist-starwars.js'), [Text.Encoding]::UTF8) + @'
 (() => {
   // Without a connection a poster falls back to the first letter of its title.
@@ -955,6 +949,7 @@ footer p { margin: 0 0 4px; }
       for (const chip of chips) chip.setAttribute('aria-pressed', chip.dataset.show === show);
       for (const cand of cands) cand.hidden = show === 'started' ? cand.dataset.started !== '1' : show !== 'all' && cand.dataset.group !== show;
       list.append(...cands.sort((a, b) => by[sort](a, b) || name(a).localeCompare(name(b))));
+      list.scrollTop = 0;
       sessionStorage.setItem('plex-balancer-shows', JSON.stringify([show, sort]));
     };
     const shown = () => chips.find(c => c.getAttribute('aria-pressed') === 'true').dataset.show;
@@ -1198,17 +1193,20 @@ footer p { margin: 0 0 4px; }
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1f1f1f">
 <title>What to watch next</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2032%2032%22%3E%3Cpath%20d=%22M10%202l6%206%206-6%22%20fill=%22none%22%20stroke=%22%230b5cad%22%20stroke-width=%223%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3Crect%20x=%221%22%20y=%228%22%20width=%2230%22%20height=%2222%22%20rx=%225%22%20fill=%22%230b5cad%22/%3E%3Cpath%20d=%22M16%2012v12M10.5%2018.5l5.5%205.5%205.5-5.5%22%20fill=%22none%22%20stroke=%22%23fff%22%20stroke-width=%223.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2032%2032%22%3E%3Cpath%20d=%22M10%202l6%206%206-6%22%20fill=%22none%22%20stroke=%22%23e5a00d%22%20stroke-width=%223%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3Crect%20x=%221%22%20y=%228%22%20width=%2230%22%20height=%2222%22%20rx=%225%22%20fill=%22%23e5a00d%22/%3E%3Cpath%20d=%22M16%2012v12M10.5%2018.5l5.5%205.5%205.5-5.5%22%20fill=%22none%22%20stroke=%22%231f2326%22%20stroke-width=%223.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E">
 <style>
 $style
 </style>
 </head>
 <body>
 <main>
+<div class="first">
 $top
-<header><h1>What to watch next</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).$(if ($needsShows) { " <a href=`"#cycle`">Add $($Cycle.Needed) $(if ($Cycle.Needed -eq 1) { 'show' } else { 'shows' }) to continue the cycle</a>" })</p>$jump</header>
-$($body -join "`n")
+<header><h1>What to watch next</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).$(if ($needsShows) { " <a href=`"#cycle`">Add $($Cycle.Needed) $(if ($Cycle.Needed -eq 1) { 'show' } else { 'shows' }) to continue the cycle</a>" })</p>$jump$firstDown</header>
+</div>
+$areas
 $(if ($notes.Count) { '<footer>' + (-join @($notes | ForEach-Object { "<p>$(& $encode $_)</p>" })) + '</footer>' })
 </main>
 <script>

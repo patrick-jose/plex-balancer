@@ -310,7 +310,7 @@ function Get-PlaylistStarWarsSection {
         $html += '</div>'
     }
 
-    $html += '<div class="eras">'; $era = $null; $here = if ($open.Count) { $open[0].Key }
+    $html += '<div class="eras-box"><div class="eras">'; $era = $null; $here = if ($open.Count) { $open[0].Key }
     for ($i = 0; $i -lt $items.Count; $i++) {
         $item = $items[$i]
         if ($item.Era -cne $era) { if ($null -ne $era) { $html += '</ol></section>' }; $era = $item.Era; $html += "<section><h3>$(& $Encode $era)</h3><ol class=`"rows`">" }
@@ -323,7 +323,7 @@ function Get-PlaylistStarWarsSection {
         $html += "<li data-title=`"$($item.Key)`" data-state=`"$(if ($item.Done) { 'done' } elseif ($item.Released) { 'open' } else { 'future' })`" data-button=`"$button`" data-say=`"$(& $Encode $state)`" data-minutes=`"$(& $minutesLeft $item)`"$(if ($item.Key -eq $here) { ' aria-current="step"' })><b class=`"saga-number`">$($i + 1)</b><div class=`"thumb`">$(& $Poster (Get-PlaylistProp $item.Facts 'Poster' '') $item.Title 'w92')</div><div class=`"what`"><span class=`"title`">$(& $Encode $item.Title)$(if ($item.New) { ' <em>New</em>' })</span><span class=`"facts`">$(& $Encode $about)</span></div><span class=`"saga-state`">$(& $Encode $state)</span></li>"
     }
     if ($null -ne $era) { $html += '</ol></section>' }
-    $html += '</div><p class="facts more">BBY and ABY are years before and after the Battle of Yavin, in A New Hope. Watched titles come from Plex; mark here what you saw elsewhere. New titles come from <a href="https://www.themoviedb.org/">TMDb</a>, their place from <a href="https://starwars.fandom.com/wiki/Timeline_of_canon_media">Wookieepedia</a>.</p></section>'
+    $html += '</div></div><p class="facts more">BBY and ABY are years before and after the Battle of Yavin, in A New Hope. Watched titles come from Plex; mark here what you saw elsewhere. New titles come from <a href="https://www.themoviedb.org/">TMDb</a>, their place from <a href="https://starwars.fandom.com/wiki/Timeline_of_canon_media">Wookieepedia</a>.</p></section>'
     return $html -join "`n"
 }
 
@@ -332,8 +332,8 @@ $script:PlaylistStarWarsStyle = @'
 #starwars { scroll-margin-top: 16px; }
 #starwars > .head progress { width: 200px; height: 12px; margin-left: auto; accent-color: var(--fill); }
 .saga-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); gap: 24px; margin-bottom: 24px; }
-.saga-step { color: #ffcf66; font-weight: 600; }
-.ready { padding: 6px 18px; border-radius: 20px; background: rgb(61 220 122 / .22); font-weight: 600; }
+.saga-step { color: var(--accent); font-weight: 600; }
+.ready { padding: 6px 18px; border-radius: 20px; background: rgb(77 178 136 / .3); font-weight: 600; }
 #saga-coming .rows li { grid-template-columns: 40px minmax(0, 1fr) auto; }
 #saga-coming summary { display: list-item; color: var(--muted); font-size: 14px; }
 .eras { columns: 2 460px; column-gap: 32px; }
@@ -346,7 +346,7 @@ $script:PlaylistStarWarsStyle = @'
 .eras em { padding: 1px 6px; border-radius: 4px; background: var(--fill); color: var(--on); font-size: 12px; font-style: normal; }
 .saga-number { color: var(--muted); font-size: 14px; text-align: right; font-variant-numeric: tabular-nums; }
 .saga-state { font-size: 14px; }
-li[data-state=done] .saga-state::before { content: "\2713\a0"; color: #0ca30c; font-weight: 700; }
+li[data-state=done] .saga-state::before { content: "\2713\a0"; color: var(--good); font-weight: 700; }
 #starwars .more a { color: var(--accent); }
 @media (min-width: 1700px) { .eras { columns: 3 520px; } }
 @media (max-width: 620px) { .saga-cards .cand { grid-template-columns: 96px minmax(0, 1fr); gap: 16px; padding: 16px; } .eras .rows li { gap: 8px; } .eras .rows .drop { padding: 6px 8px; } }

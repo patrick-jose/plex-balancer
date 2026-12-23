@@ -1173,9 +1173,9 @@ Assert-True 'manager refreshes the short download checklist on normal runs only'
      $managerSource.Contains('# Keep the short download checklist fresh on every normal run.'))
 Assert-True 'live and example configs document both missing-media files' `
     ((Get-Content (Join-Path $script:TestRoot 'playlist.config.json') -Raw) -match '"missingMediaLedgerPath"\s*:\s*"LIBRARY-MISSING-DETAILS\.md"' -and
-     (Get-Content (Join-Path $script:TestRoot 'playlist.config.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MISSING\.html"' -and
+     (Get-Content (Join-Path $script:TestRoot 'playlist.config.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MANAGER\.html"' -and
      (Get-Content (Join-Path $script:TestRoot 'playlist.config.example.json') -Raw) -match '"missingMediaLedgerPath"\s*:\s*"LIBRARY-MISSING-DETAILS\.md"' -and
-     (Get-Content (Join-Path $script:TestRoot 'playlist.config.example.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MISSING\.html"')
+     (Get-Content (Join-Path $script:TestRoot 'playlist.config.example.json') -Raw) -match '"downloadListPath"\s*:\s*"LIBRARY-MANAGER\.html"')
 # --- Playlist order repair (2026-12-22: Rick and Morty / Saturday Night Live) ---
 $ordShows = @(foreach ($n in 'a','b','c','d','e','f') { [pscustomobject]@{ Identity="ord-$n"; Key="ordk-$n"; Title="Show $n"; SortTitle="Show $n" } })
 function OrdQueue {

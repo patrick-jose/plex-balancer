@@ -388,7 +388,7 @@ media.
 If a section refresh still cannot find the item, the manager **defers** it: the
 saved slot moves to `state.Missing`, a row is written to `LIBRARY-MISSING-DETAILS.md`
 with that slot, and synchronization continues without the dead reference. The short
-"what to download" checklist in `LIBRARY-MISSING.html` is regenerated on every normal run
+"what to download" checklist in `LIBRARY-MANAGER.html` is regenerated on every normal run
 from TMDb releases versus the local Plex library, starting at each show's collection
 start rather than the rotation cursor — so aired episodes already passed in an earlier
 cycle are still listed when their file is missing. Watched episodes are excluded from
@@ -399,6 +399,12 @@ plain text. The page is made to be opened in a browser and reloads itself every 
 
 The page is titled "What to watch next". Under storage and that title come the daily review,
 movies, shows (episodes to download, the cycle, shows to consider) and Star Wars, in that order.
+Each section is at least one screen tall, and the arrow at its end goes to the next one.
+
+**Storage** is a dashboard (`playlist-storage.ps1`): what fills each drive, watched files still on
+disk, the largest shows and movies, the movies waiting longest, what was added and removed in 30 days
+and the latest changes. Sizes and changes come from `storage-history/`, names and watched marks from
+Plex. It only reads and never deletes anything. Without that history only the drives are shown.
 
 The **Movies** section is built from `playlist-data/filmes.txt`: one movie per
 line, ideally with its year (`The Return 2024`); `Name / Other name 2003` tries both names.
@@ -419,7 +425,10 @@ Films not originally in English show both names, English and original; the searc
 either one, and the text of your note.
 
 The page is one plain file, without a server. To use it as an app, make a Windows shortcut to
-`chrome.exe --app=file:///<path of this folder>/LIBRARY-MISSING.html`: it opens in its own window.
+`chrome.exe --app=file:///<path of this folder>/LIBRARY-MANAGER.html`: it opens in its own window.
+For its own taskbar button and icon, the shortcut must be in the Start menu, and its
+`System.AppUserModel.ID` property must match the ID Chrome gives that window (it starts with
+`Chrome._` and comes from the page's path). Otherwise Windows groups it with Chrome.
 
 **Remove** and **Add a movie** on the page also change the Keep note. The page writes them to
 `playlist-data/page-changes.json`; the next hourly run applies them to Keep, empties the file and
@@ -459,13 +468,21 @@ so on); a type repeats only when the list has no other left. `keep_sync.py` copi
 `series-added.json`; without them the scores alone decide.
 
 **Daily review** goes through the shows of the JustWatch list "haven't started" (890 at first), one
-random show at a time and 15 a day, to keep or remove each; **Continue reviewing** goes on with 15
+random title at a time and 20 a day, to keep or remove each; **Continue reviewing** goes on with 20
 more. "Not sure" brings a show back after
 all others; "Consider next" keeps it and adds it to the shows to consider, without changing the
 Keep note. Answers travel in `page-changes.json` and are kept for good in `review.json`. Each run
 prepares up to 30 more shows, 90 at most, so TMDb and OMDb are asked about few shows at a time.
 
-The review has two tabs, **Shows** and **Movies**, each with its own 15 a day. Movies come from the
+Of every 20, 15 come from that list and 5, at random places, from the most popular titles on
+JustWatch in Brazil (`justwatch.com/br/series` and `/br/filmes`). The page does not say which. They
+are drawn from the 100 most popular ones still open, out of the top 300, and leave out anything on
+your JustWatch lists or marked seen or disliked there, in Plex, in the Keep notes, or already answered.
+`justwatch_sync.py` saves them in `justwatch-popular-shows.json` and `justwatch-popular-movies.json`.
+Keeping one does not add it to JustWatch. A removed title is never shown again: once it is off
+JustWatch, its answer stays in `review.json` as `gone`.
+
+The review has two tabs, **Shows** and **Movies**, each with its own 20 a day. Movies come from the
 JustWatch watchlist (4225 at first) and work the same way, with their own files:
 `justwatch-movies.json`, `review-movies.json` and `justwatch-movies-sync.json`. Instead of "Consider
 next" they have "Add to downloads", which adds the movie at the end of the Keep note "Filmes", like
