@@ -51,3 +51,6 @@ logs/state.json
 /check-mutex.ps1
 /check-standby.ps1
 /verify.py
+
+# Compiled copies Python leaves next to its scripts.
+__pycache__/
