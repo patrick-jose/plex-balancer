@@ -222,9 +222,11 @@ rules, reports and handoff context are therefore available in this project.
   may wait as replacements. After a show's final queued episode, a replacement
   can occupy its slot in the next cycle without rewriting already queued items.
   A newly activated show starts at its first local unwatched episode rather than
-  inheriting a stale cursor. If its alphabetical slot is before the saved
-  consumed prefix, defer it until the next cycle to keep the current cycle in
-  alphabetical order.
+  inheriting a stale cursor. It joins the CURRENT cycle, in its alphabetical position,
+  even when later shows are already queued; their episodes move down one place.
+- A new show in Plex with a downloaded, unwatched episode fills any vacant place on the
+  next run. Alphabetical order decides only its position and never makes it wait, and no
+  active show has to end first. Cycles continue until no new show is left to add.
 - Playlist notifications state the current cycle number, scheduled slots, and
   slots remaining to its end. They also summarize aired/released episodes missing
   locally, explicitly say when none are known missing, and mark the check

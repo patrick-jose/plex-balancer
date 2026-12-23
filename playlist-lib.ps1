@@ -1405,18 +1405,6 @@ function Get-PlaylistTvStatus {
     catch { return [pscustomobject]@{ Known = $false; Ended = $false; Final = 0; Missing = @(); DownloadMissing = @(); Message = $_.Exception.Message; NextAirDate = '' } }
 }
 
-function Test-PlaylistShowBeforeCycleFrontier {
-    param([object[]]$Roster, [string[]]$Consumed, [string]$Identity)
-    $ordered = @($Roster | Sort-Object SortTitle, Identity)
-    $frontier = -1
-    $candidateIndex = -1
-    for ($i = 0; $i -lt $ordered.Count; $i++) {
-        if ($ordered[$i].Identity -in $Consumed) { $frontier = $i }
-        if ($ordered[$i].Identity -eq $Identity) { $candidateIndex = $i }
-    }
-    return ($candidateIndex -ge 0 -and $candidateIndex -lt $frontier)
-}
-
 function Get-PlaylistCycleNotification {
     param([int]$CycleNumber, [int]$ConsumedCount, [int]$CycleSize = 25)
     if ($CycleNumber -lt 1 -or $CycleSize -lt 1 -or $ConsumedCount -lt 0 -or $ConsumedCount -gt $CycleSize) {
@@ -1525,44 +1513,27 @@ function Get-PlaylistRounds {
         # a slot in that cycle's consumed prefix after the roster is repaired.
         $CycleConsumed = @($CycleConsumed | Where-Object { $_ -in $Shows.Identity })
     }
-    # Plex is the source of truth for new library series. A vacant rotation slot
-    # only becomes available when a show from an earlier cycle is over, so TMDb
-    # status decides whether there is room: never assume a silent show is still
-    # awaiting new episodes (that leaves the manager doing nothing forever).
-    # A "new series" is one that has never appeared in the managed queue, which
-    # keeps previously retired shows from being silently re-added and grows the
-    # roster one new series at a time instead of bulk-filling every open slot.
+    # A vacant place is enough to admit a new series: fill every one, newest first.
+    # Alphabetical order never makes a show wait. It only decides the position, which
+    # Repair-PlaylistEpisodeOrder sets on every run. Waiting for the next cycle would
+    # deadlock, because a cycle that is short of shows never ends.
+    # A "new series" has no episode in the managed queue, which keeps shows that left
+    # the roster from being silently re-added.
     $newSeriesAdmissions = @()
     $vacancies = $Count - $active.Count
     if ($vacancies -gt 0) {
-        $endedActive = @($active | Where-Object {
-            $st = $TvStatus[$_.Identity]
-            $st -and $st.Known -and $st.Ended
-        })
-        if ($endedActive.Count) {
-            $knownKeys = @($QueueHistory | Where-Object { $_ -and $_.Type -eq 'episode' -and $_.ShowKey } | ForEach-Object { [string]$_.ShowKey } | Where-Object { $_ } | Select-Object -Unique)
-            $knownTitles = @($QueueHistory | Where-Object { $_ -and $_.Type -eq 'episode' -and $_.Show } | ForEach-Object { [string]$_.Show } | Where-Object { $_ } | Select-Object -Unique)
-            $candidates = @($Shows | Where-Object {
-                $_.Identity -notin $active.Identity -and
-                $queue[$_.Identity].Count -gt 0 -and
-                [string]$_.Key -notin $knownKeys -and
-                [string]$_.Title -notin $knownTitles
-            } | Sort-Object @{Expression='AddedAt';Descending=$true}, SortTitle, Identity)
-            $limit = [math]::Min($vacancies, $endedActive.Count)
-            foreach ($candidate in @($candidates | Select-Object -First $limit)) {
-                # Never break alphabetical order mid-cycle: if this cycle already
-                # consumed shows that sort after the candidate, admitting now would
-                # append the candidate at the tail (wrong position). Defer to the
-                # next fresh cycle where the full roster is scheduled alphabetically.
-                $consumedAfter = @($active | Where-Object {
-                    $_.Identity -in $CycleConsumed -and
-                    (($candidate.SortTitle -lt $_.SortTitle) -or ($candidate.SortTitle -eq $_.SortTitle -and $candidate.Identity -lt $_.Identity))
-                })
-                if ($consumedAfter.Count) { continue }
-                $active += $candidate
-                $newSeriesAdmissions += [pscustomobject]@{ From='roster vacancy'; To=$candidate.Title
-                    Round=$StartRound; ManualOverride=$false; NewSeries=$true }
-            }
+        $knownKeys = @($QueueHistory | Where-Object { $_ -and $_.Type -eq 'episode' -and $_.ShowKey } | ForEach-Object { [string]$_.ShowKey } | Where-Object { $_ } | Select-Object -Unique)
+        $knownTitles = @($QueueHistory | Where-Object { $_ -and $_.Type -eq 'episode' -and $_.Show } | ForEach-Object { [string]$_.Show } | Where-Object { $_ } | Select-Object -Unique)
+        $candidates = @($Shows | Where-Object {
+            $_.Identity -notin $active.Identity -and
+            $queue[$_.Identity].Count -gt 0 -and
+            [string]$_.Key -notin $knownKeys -and
+            [string]$_.Title -notin $knownTitles
+        } | Sort-Object @{Expression='AddedAt';Descending=$true}, SortTitle, Identity)
+        foreach ($candidate in @($candidates | Select-Object -First $vacancies)) {
+            $active += $candidate
+            $newSeriesAdmissions += [pscustomobject]@{ From='roster vacancy'; To=$candidate.Title
+                Round=$StartRound; ManualOverride=$false; NewSeries=$true }
         }
     }
     if (-not $active.Count) {
@@ -1611,10 +1582,6 @@ function Get-PlaylistRounds {
                 if ($candidate.Count -eq 1 -and $candidate[0].Identity -notin $nextActive.Identity -and $queue[$candidate[0].Identity].Count) {
                     $nextActive = @($nextActive | Where-Object { $_.Identity -ne $show.Identity }) + $candidate[0]
                     [void]$cursor.Remove($candidate[0].Identity)
-                    if ($candidate[0].Identity -notin $consumed -and
-                        (Test-PlaylistShowBeforeCycleFrontier -Roster $nextActive -Consumed $consumed -Identity $candidate[0].Identity)) {
-                        $consumed += $candidate[0].Identity
-                    }
                     $retired += [pscustomobject]@{ From = $show.Title; To = $candidate[0].Title; Round = $number; ManualOverride = $true }
                     continue
                 }
@@ -1631,10 +1598,6 @@ function Get-PlaylistRounds {
                     $candidate = $downloadedStandby[0]
                     $nextActive = @($nextActive | Where-Object { $_.Identity -ne $show.Identity }) + $candidate
                     [void]$cursor.Remove($candidate.Identity)
-                    if ($candidate.Identity -notin $consumed -and
-                        (Test-PlaylistShowBeforeCycleFrontier -Roster $nextActive -Consumed $consumed -Identity $candidate.Identity)) {
-                        $consumed += $candidate.Identity
-                    }
                     $retired += [pscustomobject]@{ From = $show.Title; To = $candidate.Title; Round = $number; ManualOverride = $false }
                     continue
                 }

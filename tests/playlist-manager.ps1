@@ -190,9 +190,8 @@ Assert-Equal 'newest downloaded show replaces an ended active show despite stale
 Assert-True 'new show starts at its first downloaded unwatched episode' (@($newShowPlan.Rounds[1].Episodes | Where-Object Identity -eq 'newer-episode').Count -eq 1)
 Assert-Equal 'replacement keeps the active roster at 25 shows' @($newShowPlan.ActiveIds).Count 25
 
-# Plex is the source of truth for admitting genuinely new series. A vacant slot
-# only counts as room when TMDb confirms a finished show; previously retired
-# series in the managed queue must not be silently re-added.
+# A vacant place is all a new Plex series needs. Shows that are still in the managed
+# queue but left the roster must not be silently re-added.
 $newPlexSeries = Media 'show26new' 'show'; $newPlexSeries.AddedAt = 999
 $newPlexEpisodes = @(1..3 | ForEach-Object { Media ('new-series-e' + $_) 'episode' $_ $newPlexSeries.Key })
 $active24Ids = @($shows | Select-Object -First 24 | ForEach-Object Identity)
@@ -209,8 +208,8 @@ Assert-Equal 'admission grows the active roster to the rotation size' @($admitte
 Assert-True 'the admitted series contributes its first local episode' (@($admitted.Rounds | ForEach-Object Episodes | Where-Object Identity -eq 'new-series-e1').Count -eq 1)
 Assert-Equal 'existing shows keep their alphabetical head' $admitted.Rounds[0].Episodes[0].ShowKey 'show01'
 $noFinishedShow = Get-PlaylistRounds -Shows $newSeriesShows -Episodes $newSeriesEps -Original @() -Replacements @() -TvStatus $returningActive -ActiveIds $active24Ids -QueueHistory @($episodes)
-Assert-Equal 'no new series is admitted without a confirmed ended show' @($noFinishedShow.Replacements).Count 0
-Assert-Equal 'the roster stays short when no active show is finished' @($noFinishedShow.ActiveIds).Count 24
+Assert-Equal 'a new series fills a vacant place even when no active show has ended' (@($noFinishedShow.Replacements | Where-Object { $_.NewSeries }).To -join ',') 'show26new'
+Assert-Equal 'the roster is complete again without waiting for a finished show' @($noFinishedShow.ActiveIds).Count 25
 $alreadyQueued = Get-PlaylistRounds -Shows $newSeriesShows -Episodes $newSeriesEps -Original @() -Replacements @() -TvStatus $finishedActive -ActiveIds $active24Ids -QueueHistory $newSeriesEps
 Assert-Equal 'a series already in the managed queue is not re-admitted' @($alreadyQueued.Replacements).Count 0
 $secondNewSeries = Media 'show27new' 'show'; $secondNewSeries.AddedAt = 1
@@ -221,10 +220,9 @@ Assert-Equal 'the newest available Plex series is preferred' (@($twoCandidates.R
 $active23Ids = @($shows | Select-Object -First 23 | ForEach-Object Identity)
 $stuckCycle = Get-PlaylistRounds -Shows $newSeriesShows -Episodes $newSeriesEps -Original @() -Replacements @() -TvStatus $finishedActive -ActiveIds $active23Ids -StartRound 8 -CycleConsumed $active23Ids -QueueHistory @($episodes)
 Assert-Equal 'a new series unsticks a fully consumed short cycle' @($stuckCycle.Rounds).Count 1
-# Mid-cycle admission must not break alphabetical order: if any show that sorts
-# after the candidate was already consumed this cycle, deferring avoids appending
-# the candidate at the tail (wrong position). It will be admitted on the next
-# fresh cycle where the full roster is scheduled alphabetically.
+# The Queen's Gambit case (2026-12-23): every show of a short cycle is already queued
+# and the new one sorts before some of them. It must join this cycle, not wait for a
+# next cycle that can never start.
 $zShow = Media 'show-z' 'show'; $zShow.Title = 'Zebra'; $zShow.SortTitle = 'Zebra'; $zShow.AddedAt = 1
 $zEps = @(1..2 | ForEach-Object { Media ('z-e' + $_) 'episode' $_ $zShow.Key })
 $alphaNew = Media 'alpha-new' 'show'; $alphaNew.AddedAt = 999; $alphaNew.Title = 'Timberlake'; $alphaNew.SortTitle = 'Timberlake'
@@ -232,15 +230,25 @@ $alphaEps = @(1..2 | ForEach-Object { Media ('alpha-new-e' + $_) 'episode' $_ $a
 $midShows = @($shows | Select-Object -First 22) + @($zShow) + @($alphaNew)
 $midEps = @($episodes | Where-Object { $_.ShowKey -in @($shows | Select-Object -First 22 | ForEach-Object Key) }) + @($zEps) + @($alphaEps)
 $midActive = @($midShows | Where-Object { $_.Identity -ne $alphaNew.Identity } | ForEach-Object Identity) # 23 shows, Zebra is last alpha
-$midConsumed = $midActive # Zebra already consumed -> Timberlake would be out of order
+$midConsumed = $midActive # Zebra is already queued, and Timberlake sorts before it
 $midStatus = @{}
 $midStatus[$shows[0].Identity] = [pscustomobject]@{ Known=$true; Ended=$true; Final=10003; Missing=@(); Future=@(); NextAirDate='' }
 $midHistory = @($midEps | Where-Object { $_.ShowKey -ne $alphaNew.Key })
 $mid = Get-PlaylistRounds -Shows $midShows -Episodes $midEps -Original @() -Replacements @() -TvStatus $midStatus -ActiveIds $midActive -StartRound 8 -CycleConsumed $midConsumed -QueueHistory $midHistory
-Assert-Equal 'mid-cycle new series that would break alphabetical order is deferred' @($mid.Replacements | Where-Object { $_.NewSeries }).Count 0
-Assert-Equal 'deferred mid-cycle admission schedules no out-of-order episode' @($mid.Rounds).Count 0
+Assert-Equal 'a new series joins the current cycle even when later shows are already queued' (@($mid.Replacements | Where-Object { $_.NewSeries }).To -join ',') 'Timberlake'
+Assert-Equal 'its first episode is planned in the same cycle' "$($mid.Rounds[0].Number):$($mid.Rounds[0].Episodes[0].Identity)" '8:alpha-new-e1'
+$midBase = @($midShows | Where-Object Identity -ne 'alpha-new' | Sort-Object SortTitle | ForEach-Object { $k = $_.Key; $midEps | Where-Object ShowKey -eq $k | Sort-Object Episode | Select-Object -First 1 })
+$midBase = @(for ($i = 0; $i -lt $midBase.Count; $i++) { $midBase[$i]; if ($i % 5 -eq 4) { Media "mid-movie-$i" } }) + @(Media 'mid-tail')
+$midCycles = @{}; foreach ($e in @($midBase | Where-Object Type -eq 'episode') + @($mid.Rounds[0].Episodes)) { $midCycles[$e.Identity] = 8 }
+$midMerged = @(Merge-PlaylistContinuation -BaseQueue $midBase -Rounds @($mid.Rounds) -Movies @($midBase | Where-Object Type -eq 'movie'))
+$midQueue = @((Repair-PlaylistEpisodeOrder -Queue $midMerged -Shows $midShows -EpisodeCycles $midCycles -OpenCycle 8).Queue)
+Assert-Equal 'the new show takes its alphabetical position and later shows move down' (@($midQueue | Where-Object Type -eq 'episode' | Select-Object -Last 3 | ForEach-Object ShowKey) -join ',') 'show22,alpha-new,show-z'
+Assert-Equal 'movies keep their positions after every five episodes' (@(for ($i = 0; $i -lt $midQueue.Count; $i++) { if ($midQueue[$i].Type -eq 'movie') { $i } }) -join ',') '5,11,17,23,28'
+$fillShows = @($midShows) + @($newPlexSeries)
+$fillPlan = Get-PlaylistRounds -Shows $fillShows -Episodes (@($midEps) + @($newPlexEpisodes)) -Original @() -Replacements @() -TvStatus @{} -ActiveIds $midActive -StartRound 8 -CycleConsumed $midConsumed -QueueHistory $midHistory
+Assert-True 'two new shows complete the cycle and the next one starts' ($fillPlan.Rounds[0].Complete -and $fillPlan.Rounds[1].Number -eq 9)
 Assert-Equal 'the newly scheduled episode belongs to the new Plex series' $stuckCycle.Rounds[0].Episodes[0].Identity 'new-series-e1'
-Assert-Equal 'every vacant place needs a new show' $mid.NeededShows 2
+Assert-Equal 'only the places still vacant need a new show' $mid.NeededShows 1
 Assert-Equal 'an admitted show lowers the need' $stuckCycle.NeededShows 1
 $slotQueue = @((Media 'slot-episode-1' 'episode' 1 'show01'), (Media 'slot-missing-a'), (Media 'slot-episode-2' 'episode' 2 'show02'), (Media 'slot-missing-b'))
 $slotMovies = @($slotQueue | Where-Object Type -eq 'movie')
@@ -303,15 +311,14 @@ $darkMatterBlockedEpisodes = @($short | Where-Object ShowKey -ne $shows[13].Key)
 $darkMatterBlockedPlan = Get-PlaylistRounds -Shows ($shows + $darkMatter) -Episodes $darkMatterBlockedEpisodes `
     -Original @() -Replacements @() -TvStatus $knownEnd -Cursors $darkMatterCursors `
     -ActiveIds @($shows.Identity) -CycleConsumed $darkMatterConsumed -StartRound 8
-Assert-False 'deferred replacement drops its stale cursor before a blocked cycle resumes' `
-    $darkMatterBlockedPlan.Cursors.ContainsKey($darkMatter.Identity)
+Assert-Equal 'replacement in a blocked cycle starts at its first episode, not its stale cursor' `
+    $darkMatterBlockedPlan.Cursors[$darkMatter.Identity] 10001
 $darkMatterPlan = Get-PlaylistRounds -Shows ($shows + $darkMatter) -Episodes (@($short) + $darkMatterEpisodes) `
     -Original @() -Replacements @() -TvStatus $knownEnd -Cursors $darkMatterCursors `
     -ActiveIds @($shows.Identity) -CycleConsumed $darkMatterConsumed -StartRound 8
-Assert-False 'alphabetically earlier replacement does not break the consumed cycle order' `
+Assert-True 'alphabetically earlier replacement joins the current cycle' `
     ('dark-matter' -in $darkMatterPlan.Rounds[0].Episodes.ShowKey)
-Assert-Equal 'earlier replacement joins at the next cycle boundary' $darkMatterPlan.Rounds[1].Episodes[0].ShowKey 'dark-matter'
-Assert-Equal 'newly activated show ignores its stale later-season cursor' $darkMatterPlan.Rounds[1].Episodes[0].Identity 'darkmatter-s1e1'
+Assert-Equal 'newly activated show ignores its stale later-season cursor' @($darkMatterPlan.Rounds[0].Episodes | Where-Object ShowKey -eq 'dark-matter')[0].Identity 'darkmatter-s1e1'
 
 $rotationNames = @('The Bear','Castle Rock','Curb Your Enthusiasm','Doctor Who','Euphoria','Fable','Hacks','House of the Dragon','Impuros',"It's Always Sunny in Philadelphia",'Jurassic World','Lanterns','Louis Theroux: Life on the Edge','Modern Family','New Bandits','Parks and Recreation','Penn & Teller: Fool Us','The Simpsons','The Sopranos','South Park','Spider-Noir','Star Wars: The Clone Wars','Ted Lasso',"Widow's Bay",'X-Men')
 $repairShows = @($rotationNames | ForEach-Object { $s=Media $_ 'show'; if($s.Title -eq 'The Bear'){$s.SortTitle='Bear'}; $s })

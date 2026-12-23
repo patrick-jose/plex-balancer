@@ -92,8 +92,9 @@ rewrite the viewing order.
   is not enough. Missing released episodes on the outgoing show also prevent a
   replacement.
 - A newly activated series starts at its first local unwatched episode, not a
-  stale saved cursor. If its alphabetical position is already past in the
-  current cycle, it joins at the next cycle boundary.
+  stale saved cursor. It joins the current cycle in its alphabetical position,
+  and later shows move down one place.
+- A new series in Plex fills any vacant place on the next run.
 - Playlist notifications report the current cycle's scheduled and remaining
   show slots, plus a check for aired/released episodes missing locally. The
   download check explicitly reports when none are known missing and identifies

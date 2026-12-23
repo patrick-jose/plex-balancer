@@ -592,7 +592,7 @@ try {
         foreach ($reason in $newRounds.Stop) { Add-PlaylistAlert ('round-shortage-' + $reason.Split(':')[0]) $reason }
         foreach ($change in $newRounds.Replacements) {
             if (Get-PlaylistProp $change 'NewSeries' $false) {
-                Add-PlaylistAlert ('new-series-' + $change.To) ("Round $($change.Round): new Plex series '$($change.To)' admitted into a vacant rotation slot freed by a finished show.")
+                Add-PlaylistAlert ('new-series-' + $change.To) ("Round $($change.Round): new Plex series '$($change.To)' admitted into a vacant rotation slot.")
             }
             else { Add-PlaylistAlert ('replacement-' + $change.From) ("Round $($change.Round): $($change.From) replaced by $($change.To). Manual override: $($change.ManualOverride).") }
         }
