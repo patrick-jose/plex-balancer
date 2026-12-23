@@ -1755,7 +1755,7 @@ window.plexStarWars = (() => {
   setInterval(() => { if (!plexReview.busy() && !(find && find.value) && !(add && add.value)) location.reload(); }, 300000);
 
   // A page cannot write to Keep, so changes wait in playlist-data/page-changes.json until
-  // keep_sync.py applies them on the next hourly run. Opened as a file, the browser needs it chosen once.
+  // keep_sync.py applies them on the next hourly run. The browser needs that file chosen once.
   if (!add) return;
   const edit = document.getElementById('edit'), told = document.getElementById('told'), pending = document.getElementById('pending');
   const films = [...document.querySelectorAll('[data-note]')].filter(f => f.dataset.note);
@@ -1774,8 +1774,7 @@ window.plexStarWars = (() => {
   });
   const path = decodeURIComponent(location.pathname).replace(/^\//, '').replace(/[^/]*$/, 'playlist-data/page-changes.json').replaceAll('/', '\\');
   const mine = async file => { try { return JSON.parse(await (await file.getFile()).text()).app === 'plex-balancer'; } catch { return false; } };
-  // From another device, or at this PC's own address, page_server.py reads and writes the file.
-  const remote = location.protocol !== 'file:', KINDS = ['changes', 'shows', 'movies', 'starwars'];
+  const KINDS = ['changes', 'shows', 'movies', 'starwars'];
   let file, queue = Promise.resolve();
   const unsaved = document.getElementById('unsaved'), why = unsaved.querySelector('span'), saveNow = unsaved.querySelector('button');
   const stores = {
@@ -1790,26 +1789,13 @@ window.plexStarWars = (() => {
     for (const e of kept.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)) all.set(e.id || key(e), e);
     return [...all.values()];
   };
-  const fetchFile = async () => {
-    if (!remote) return { text: await (await file.getFile()).text(), now: Date.now() };
-    const answer = await fetch('/changes', { cache: 'no-store' });
-    if (!answer.ok) throw 0;
-    return { text: await answer.text(), tag: answer.headers.get('ETag'), now: +answer.headers.get('X-Now') };
-  };
-  // False when another device was faster.
-  const writeFile = async (text, tag) => {
-    if (remote) {
-      const answer = await fetch('/changes', { method: 'PUT', headers: { 'If-Match': tag }, body: text });
-      if (!answer.ok && answer.status !== 412) throw 0;
-      return answer.ok;
-    }
+  const writeFile = async text => {
     const out = await file.createWritable();
     await out.write(text);
     await out.close();
-    return true;
   };
   const exchange = async () => {
-    const { text, tag, now } = await fetchFile();
+    const text = await (await file.getFile()).text();
     let old = {}, base = {};
     try { old = JSON.parse(text) || {}; } catch { }
     try { base = JSON.parse(localStorage.getItem('plex-balancer-base')) || {}; } catch { }
@@ -1818,14 +1804,14 @@ window.plexStarWars = (() => {
       const store = stores[kind], theirs = old[kind] || [];
       if (!store) { next[kind] = theirs; continue; }
       const fresh = theirs.filter(e => e.at > store.cutoff), known = new Set([...base[kind] || [], ...fresh.map(key)]);
-      // New answers get their time here, so one from a device that was offline or has a wrong clock is not skipped.
-      let at = Math.max(now, ...[store.cutoff, ...fresh.map(e => e.at)].map(t => (Date.parse(t) || 0) + 1));
+      // New answers get their time here, so one that waited unsaved is not skipped.
+      let at = Math.max(Date.now(), ...[store.cutoff, ...fresh.map(e => e.at)].map(t => (Date.parse(t) || 0) + 1));
       const mine = store.read().map(e => known.has(key(e)) ? e : { ...e, at: new Date(at++).toISOString() });
       if (!same(mine, store.read())) store.write(mine);
       sent[kind] = mine.map(key);
       next[kind] = merge(base[kind] || [], mine, fresh);
     }
-    if (KINDS.some(kind => !same(next[kind], old[kind] || [])) && !await writeFile(JSON.stringify(next, null, 2) + '\n', tag)) return false;
+    if (KINDS.some(kind => !same(next[kind], old[kind] || []))) await writeFile(JSON.stringify(next, null, 2) + '\n');
     for (const kind of KINDS) {
       if (!stores[kind]) continue;
       // Something may have been pressed meanwhile; the next save sends it.
@@ -1834,28 +1820,25 @@ window.plexStarWars = (() => {
       base[kind] = next[kind].map(key);
     }
     localStorage.setItem('plex-balancer-base', JSON.stringify(base));
-    return true;
   };
   const save = async () => {
     try {
-      if (!remote && (!file || await file.requestPermission({ mode: 'readwrite' }) !== 'granted')) throw 0;
-      let tries = 6;
-      while (!await exchange()) if (!--tries) throw 0;
+      if (!file || await file.requestPermission({ mode: 'readwrite' }) !== 'granted') throw 0;
+      await exchange();
       unsaved.hidden = true;
     }
     catch {
-      const can = remote || !!window.showOpenFilePicker;
-      why.textContent = remote ? 'Not saved yet: the PC did not answer. Your changes wait on this device.'
-        : !can ? 'Not saved: this needs Chrome or Edge.'
+      const can = !!window.showOpenFilePicker;
+      why.textContent = !can ? 'Not saved: this needs Chrome or Edge.'
         : file ? 'Not saved: the browser needs your permission to write page-changes.json.'
         : 'Not saved yet. Choose this file once, so the page can write to it: ' + path;
       saveNow.hidden = !can;
-      saveNow.textContent = remote ? 'Try again' : file ? 'Save' : 'Choose file';
+      saveNow.textContent = file ? 'Save' : 'Choose file';
       unsaved.hidden = false;
     }
   };
   saveNow.onclick = async () => {
-    if (!remote && !file) {
+    if (!file) {
       try {
         const [chosen] = await showOpenFilePicker({ id: 'changes', types: [{ description: 'page-changes.json', accept: { 'application/json': ['.json'] } }] });
         if (!await mine(chosen)) { why.textContent = 'That is another file. Choose ' + path; return; }
@@ -1966,9 +1949,8 @@ window.plexStarWars = (() => {
     cancel: text => { const left = read().filter(c => !(c.by === 'review' && c.text === text)); if (left.length < read().length) change(left); }
   });
   plexStarWars.start(() => { queue = queue.then(save); });
-  // Bring in what other devices changed, and offer again what never reached the file.
-  if (remote) queue = queue.then(save);
-  else store(files => files.get('changes')).catch(() => {}).then(async found => {
+  // Bring in what another window changed, and offer again what never reached the file.
+  store(files => files.get('changes')).catch(() => {}).then(async found => {
     file = found;
     const waiting = KINDS.some(kind => stores[kind] && stores[kind].read().length);
     if (waiting || file && await file.queryPermission({ mode: 'readwrite' }) === 'granted') queue = queue.then(save);

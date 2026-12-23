@@ -416,19 +416,13 @@ the list with their release date, but do not take a slot in the current round. T
 Films not originally in English show both names, English and original; the search box finds
 either one, and the text of your note.
 
-**On other devices**: `page-server.ps1 -Setup`, once, serves the page to the home network at
-`http://<this PC>:8787`; run it without options to see the addresses. It adds the scheduled task
-`PlexBalancerPage`, which starts at sign-in, and a firewall rule for the local network only;
-`-Remove` undoes both. `page_server.py` gives out only the page, its icons and
-`page-changes.json`. There is no password: anyone on the network can add, remove and review. Each
-save merges with what other devices saved; of two answers about one title the last one counts. A
-device without connection to the PC keeps its changes and sends them later.
+The page is one plain file, without a server. To use it as an app, make a Windows shortcut to
+`chrome.exe --app=file:///<path of this folder>/LIBRARY-MISSING.html`: it opens in its own window.
 
 **Remove** and **Add a movie** on the page also change the Keep note. The page writes them to
 `playlist-data/page-changes.json`; the next hourly run applies them to Keep, empties the file and
-rebuilds the page. Until then each change can be undone on the page. Opened as a file, the browser
-(Chrome or Edge) asks for that file once, and may ask again for permission to write it; opened at
-its network address below, it never asks. Remove deletes the entry,
+rebuilds the page. Until then each change can be undone on the page. The browser (Chrome or Edge)
+asks for that file once, and may ask again for permission to write it. Remove deletes the entry,
 and any repeat of it, from the note. No history is kept: `keep-sync.json` only notes the time of
 the last change applied.
 
@@ -482,7 +476,7 @@ console of the signed-in list (`justwatch.com/br/lists/tv-show-tracking`). It sa
 `justwatch-list.json` in Downloads, which the next hourly run imports (`justwatch-import.ps1`).
 
 After `justwatch-sync.ps1 -Setup` once, none of that is needed: `justwatch_sync.py` runs before the
-manager, removes the marked shows from JustWatch on the second hourly run after the answer, and
+manager, removes the marked shows from JustWatch on the next hourly run after the answer, and
 copies the list, at least once a day. The first time it removes a single show and goes on only
 after the list confirms it. The sign-in stays in Windows Credential Manager as
 `plex-balancer-justwatch`; `justwatch-sync.json` notes the last sync and any error.
