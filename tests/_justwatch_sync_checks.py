@@ -10,7 +10,16 @@ with tempfile.TemporaryDirectory() as data:
         with open(path(name), 'w', encoding='utf-8') as f: json.dump(value, f)
     def load(name): return json.load(open(path(name), encoding='utf-8'))
     account, sent, broken = {f'ts{n}' for n in range(1, 61)}, [], {}
+    films = {f'tm{n}': 1950 + n % 70 for n in range(1, 241)}
+    justwatch_sync.PAGES_END = 150
     def ask(operation, query, variables):
+        if operation == 'GetTitleListV2':
+            years = variables['filter'].get('releaseYear')
+            rows, start = sorted(i for i, y in films.items() if not years or years['min'] <= y <= years['max']), int(variables['after'] or 0)
+            assert variables['filter']['objectTypes'] == ['MOVIE'] and start <= justwatch_sync.PAGES_END
+            end = start + variables['first']
+            return {'titleListV2': {'totalCount': len(rows), 'pageInfo': {'endCursor': str(end), 'hasNextPage': end < len(rows)},
+                                    'edges': [{'node': {'id': i, 'content': {'title': 'Film ' + i, 'originalReleaseYear': films[i]}}} for i in rows[start:end]]}}
         if operation == 'GetTVShowTracking':
             rows, start = sorted(account), int(variables['cursor'] or 0)
             edges = [{'node': {'id': i, 'watchlistEntryV2': None, 'tvShowTrackingEntry': {'createdAt': 'x'}, 'content': {'title': 'S\u00e9rie ' + i, 'externalIds': None}}} for i in rows[start:start + 20]]
@@ -18,6 +27,10 @@ with tempfile.TemporaryDirectory() as data:
             return {'tvShowTracking': {'totalCount': len(rows), 'pageInfo': {'endCursor': str(start + 20), 'hasNextPage': start + 20 < len(rows)}, 'edges': edges}}
         show = variables['input']['id']
         sent.append((operation, show, variables['input']['state']))
+        if show.startswith('tm'):
+            if not broken.get('film'): films.pop(show, None)
+            return {'setInWatchlistV2': {'title': {'id': show, 'watchlistEntryV2': None}}}
+        if operation == 'SetInWatchlist': return {'setInWatchlistV2': {'title': {'id': show, 'watchlistEntryV2': None}}}
         if broken.get('stuck') == show: return {'setInTvShowTracking': {'title': {'id': show, 'tvShowTrackingEntry': {'createdAt': 'x'}}}}
         if operation == 'setInTvShowTracking' and not broken.get('lies'): account.discard(show)
         return {'setInTvShowTracking': {'title': {'id': show, 'tvShowTrackingEntry': None, 'watchlistEntryV2': None}}}
@@ -33,6 +46,7 @@ with tempfile.TemporaryDirectory() as data:
 
     code, out = run()
     result['copies'] = code == 0 and len(load('justwatch.json')['shows']) == 60 and not sent and load('justwatch.json')['shows'][0]['title'].startswith('S\u00e9rie')
+    result['films'] = len(load('justwatch-movies.json')['movies']) == 240 and 'movies' in out
     result['interval'] = run() == (0, '')
     save('review.json', dict(Choices=[choice(1, 'keep', 1), choice(2, 'remove', 2), choice(3, 'remove', 3), choice(4, 'remove', 4), choice(5, 'later', 5), choice(6, 'remove', 6), choice(99, 'remove', 7)]))
     page((3, 'keep'), (4, 'clear'), (7, 'remove'))
@@ -67,7 +81,13 @@ with tempfile.TemporaryDirectory() as data:
     for n in range(20, 61): account.discard(f'ts{n}')
     code, out = run('--force')
     result['shrunk'] = code == 1 and load('justwatch.json') == before
+    save('review-movies.json', dict(Choices=[dict(Id=f'tm{n}', Title=f'Film {n}', Choice=c, At=f'2026-01-01T10:00:{n:02}.000Z') for n, c in ((1, 'remove'), (2, 'keep'), (3, 'remove'), (4, 'remove'))]))
+    save('page-changes.json', dict(app='plex-balancer', changes=[], shows=[], movies=[dict(id='tm4', choice='keep', at='2026-01-01T11:00:00.000Z')]))
+    code, out = run()
+    result['film_first'] = sent == [('SetInWatchlist', 'tm1', False)] and 'tm1' not in films and load('justwatch-movies-sync.json')['Proven']
+    code, out = run()
+    result['film_marked'] = sent == [('SetInWatchlist', 'tm3', False)] and {'tm2', 'tm4'} <= set(films) and len(load('justwatch-movies.json')['movies']) == 238
     def refused(): raise RuntimeError('JustWatch no longer accepts the saved sign-in: run justwatch-sync.ps1 -Setup again')
     code, out = run('--force', connect=refused)
-    result['sign_in'] = code == 1 and '-Setup' in load('justwatch-sync.json')['Error']
+    result['sign_in'] = code == 1 and '-Setup' in load('justwatch-movies-sync.json')['Error'] and '-Setup' in load('justwatch-sync.json')['Error']
 print(json.dumps(result))

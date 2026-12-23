@@ -1,6 +1,6 @@
-"""Remove the shows marked in the daily review from JustWatch and copy its list. Run through justwatch-sync.ps1.
+"""Remove the shows and movies marked in the daily review from JustWatch and copy both lists. Run through justwatch-sync.ps1.
 
-Only shows whose stored answer is "remove", with no newer answer waiting on the page, are
+Only titles whose stored answer is "remove", with no newer answer waiting on the page, are
 removed. Nothing is ever added. JustWatch has no public access to lists: this repeats the
 website's own requests, so JustWatch can break it.
 """
@@ -25,6 +25,22 @@ LIST = '''query GetTVShowTracking($country: Country!, $language: Language!, $vie
     } } }
   }
 }'''
+
+MOVIES = '''query GetTitleListV2($country: Country!, $language: Language!, $first: Int!, $after: String, $filter: TitleFilter) {
+  titleListV2(after: $after, country: $country, filter: $filter, sortBy: LAST_ADDED, first: $first, titleListType: WATCHLIST) {
+    totalCount
+    pageInfo { endCursor hasNextPage }
+    edges { node { __typename ... on Movie {
+      id
+      content(country: $country, language: $language) { title originalTitle originalReleaseYear fullPath externalIds { imdbId tmdbId } }
+    } } }
+  }
+}'''
+# Each list has its own files, so trouble with one never holds back the other.
+KINDS = {
+    'shows': {'list': 'justwatch.json', 'review': 'review.json', 'status': 'justwatch-sync.json', 'id': r'ts\d+'},
+    'movies': {'list': 'justwatch-movies.json', 'review': 'review-movies.json', 'status': 'justwatch-movies-sync.json', 'id': r'tm\d+'}}
+PAGES_END = 1900  # JustWatch refuses to page past about 2000 titles.
 
 
 def request(url, body, headers):
@@ -71,7 +87,52 @@ def connect(account=None):
     return ask
 
 
-def read_list(ask, pause):
+def record(node):
+    c = node['content']
+    ids = c.get('externalIds') or {}
+    return {'id': node['id'], 'title': c['title'], 'original': c.get('originalTitle') or '', 'year': c.get('originalReleaseYear') or 0,
+            'path': c.get('fullPath') or '', 'tmdbId': ids.get('tmdbId') or '', 'imdbId': ids.get('imdbId') or ''}
+
+
+def saved_list(kind, total, titles):
+    if len(titles) < total - 5:
+        raise RuntimeError(f'JustWatch gave only {len(titles)} of {total} {kind}')
+    return {'app': 'plex-balancer-justwatch', 'at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+            'total': total, kind: list(titles.values())}
+
+
+def read_movies(ask, pause):
+    """The watchlist's movies, by ranges of release years small enough to page through."""
+    def page(first, cursor='', years=None):
+        filters = {'objectTypes': ['MOVIE'], 'includeTitlesWithoutUrl': True}
+        if years:
+            filters['releaseYear'] = {'min': years[0], 'max': years[1]}
+        time.sleep(pause)
+        return ask('GetTitleListV2', MOVIES, {'country': 'BR', 'language': 'en', 'first': first, 'after': cursor, 'filter': filters})['titleListV2']
+    movies, ranges = {}, [(1800, 2100)]
+    total = page(1)['totalCount']
+    while ranges:
+        low, high = ranges.pop()
+        cursor, answer = '', page(100, '', (low, high))
+        if answer['totalCount'] > PAGES_END and low < high:
+            middle = (low + high) // 2
+            ranges += [(low, middle), (middle + 1, high)]
+            continue
+        while True:
+            for node in (edge['node'] for edge in answer['edges']):
+                if node.get('id'):
+                    movies[node['id']] = record(node)
+            if not answer['pageInfo']['hasNextPage']:
+                break
+            if answer['pageInfo']['endCursor'] in (None, '', cursor):
+                raise RuntimeError('JustWatch stopped the list halfway')
+            cursor = answer['pageInfo']['endCursor']
+            answer = page(100, cursor, (low, high))
+    # A movie without a release year is in no range: a few may be missing.
+    return saved_list('movies', total, movies)
+
+
+def read_shows(ask, pause):
     shows, cursor = {}, ''
     while True:
         page = ask('GetTVShowTracking', LIST, {'country': 'BR', 'language': 'en', 'viewType': 'NOT_STARTED', 'first': 20, 'cursor': cursor,
@@ -79,76 +140,70 @@ def read_list(ask, pause):
         for node in (edge['node'] for edge in page['edges']):
             if not node.get('id'):
                 continue
-            c = node['content']
-            ids = c.get('externalIds') or {}
-            shows[node['id']] = {
-                'id': node['id'], 'title': c['title'], 'original': c.get('originalTitle') or '', 'year': c.get('originalReleaseYear') or 0,
-                'path': c.get('fullPath') or '', 'tmdbId': ids.get('tmdbId') or '', 'imdbId': ids.get('imdbId') or '',
-                'watchlist': bool(node.get('watchlistEntryV2')), 'tracked': bool(node.get('tvShowTrackingEntry'))}
+            shows[node['id']] = {**record(node), 'watchlist': bool(node.get('watchlistEntryV2')), 'tracked': bool(node.get('tvShowTrackingEntry'))}
         if not page['pageInfo']['hasNextPage']:
             break
         if page['pageInfo']['endCursor'] in (None, '', cursor):
             raise RuntimeError('JustWatch stopped the list halfway')
         cursor = page['pageInfo']['endCursor']
         time.sleep(pause)
-    if len(shows) < page['totalCount'] - 5:
-        raise RuntimeError(f"JustWatch gave only {len(shows)} of {page['totalCount']} shows")
-    return {'app': 'plex-balancer-justwatch', 'at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-            'total': page['totalCount'], 'shows': list(shows.values())}
+    return saved_list('shows', page['totalCount'], shows)
 
 
-def marked(data):
-    """Shows to remove: listed, answered "remove", and not answered otherwise since."""
-    listed = {s['id'] for s in read_json(os.path.join(data, 'justwatch.json'), {}).get('shows', [])}
+def marked(data, kind):
+    """Titles to remove: listed, answered "remove", and not answered otherwise since."""
+    files = KINDS[kind]
+    listed = {s['id'] for s in read_json(os.path.join(data, files['list']), {}).get(kind, [])}
     # A damaged file could hide a change of mind, so its error stops the removal.
-    waiting = read_json(os.path.join(data, 'page-changes.json'), {}).get('shows') or []
+    waiting = read_json(os.path.join(data, 'page-changes.json'), {}).get(kind) or []
     newest = {}
     for e in sorted(waiting, key=lambda e: str(e['at'])):
         newest[e['id']] = e
     result = []
-    for c in read_json(os.path.join(data, 'review.json'), {}).get('Choices') or []:
+    for c in read_json(os.path.join(data, files['review']), {}).get('Choices') or []:
         later = newest.get(c['Id'])
         changed = later and str(later['at']) > str(c['At']) and later['choice'] != 'remove'
-        if c['Choice'] == 'remove' and c['Id'] in listed and re.fullmatch(r'ts\d+', c['Id']) and not changed:
+        if c['Choice'] == 'remove' and c['Id'] in listed and re.fullmatch(files['id'], c['Id']) and not changed:
             result.append(c)
     return sorted(result, key=lambda c: c['At'])
 
 
-def remove(ask, show, pause):
+def remove(ask, kind, show, pause):
     variables = {'input': {'id': show['Id'], 'state': False}}
-    # A show is in the list when it is tracked or on the watchlist, so both must go.
-    ask('SetInWatchlist', WATCHLIST, variables)
-    time.sleep(pause)
-    after = ask('setInTvShowTracking', TRACKING, variables)['setInTvShowTracking']['title']
+    after = ask('SetInWatchlist', WATCHLIST, variables)['setInWatchlistV2']['title']
+    if kind == 'shows':
+        # A show is in the list when it is tracked or on the watchlist, so both must go.
+        time.sleep(pause)
+        after = ask('setInTvShowTracking', TRACKING, variables)['setInTvShowTracking']['title']
     if after['id'] != show['Id'] or after.get('tvShowTrackingEntry') or after.get('watchlistEntryV2'):
         raise RuntimeError(f"JustWatch did not remove {show['Title']}")
     time.sleep(pause)
 
 
-def sync(data, status, preview, ask, pause):
-    path = os.path.join(data, 'justwatch.json')
-    old = read_json(path, {}).get('shows', [])
-    todo = marked(data)
-    # The very first removal is a single show, confirmed by the list, before any others.
+def sync(data, kind, status, preview, ask, pause):
+    path = os.path.join(data, KINDS[kind]['list'])
+    old = read_json(path, {}).get(kind, [])
+    todo = marked(data, kind)
+    # The very first removal is a single title, confirmed by the list, before any others.
     batch = todo[:PER_RUN if status.get('Proven') else 1]
     if preview:
-        return [f'JustWatch preview: {len(todo)} marked, {len(batch)} would be removed now.'] + ['  ' + c['Title'] for c in batch]
+        return [f'JustWatch {kind} preview: {len(todo)} marked, {len(batch)} would be removed now.'] + ['  ' + c['Title'] for c in batch]
     gone, problem = [], None
     for show in batch:
         try:
-            remove(ask, show, pause)
+            remove(ask, kind, show, pause)
             gone.append(show)
         except RuntimeError as e:
             problem = e
             break
-    new = read_list(ask, pause)
-    ids = {s['id'] for s in new['shows']}
+    new = (read_movies if kind == 'movies' else read_shows)(ask, pause)
+    ids = {s['id'] for s in new[kind]}
     back = [c['Title'] for c in gone if c['Id'] in ids]
     if back:
         raise RuntimeError('still on JustWatch after removal: ' + ', '.join(back[:3]))
     expected = len(old) - len(gone)
     if len(ids) * 2 < expected:
-        raise RuntimeError(f'JustWatch lists only {len(ids)} shows, {expected} were expected; the old list was kept')
+        raise RuntimeError(f'JustWatch lists only {len(ids)} {kind}, {expected} were expected; the old list was kept')
     write_text(path, json.dumps(new, ensure_ascii=False, indent=1))
     if gone:
         status['Proven'] = True
@@ -156,7 +211,7 @@ def sync(data, status, preview, ask, pause):
     if problem:
         raise problem
     known = {s['id'] for s in old}
-    return [f"JustWatch synced: {len(ids)} shows, {len(gone)} removed, {len(ids - known)} new, {len(todo) - len(gone)} still to remove."] + ['  removed: ' + c['Title'] for c in gone]
+    return [f"JustWatch synced: {len(ids)} {kind}, {len(gone)} removed, {len(ids - known)} new, {len(todo) - len(gone)} still to remove."] + ['  removed: ' + c['Title'] for c in gone]
 
 
 def main(argv=None, open_justwatch=connect, pause=0.4):
@@ -167,8 +222,6 @@ def main(argv=None, open_justwatch=connect, pause=0.4):
     p.add_argument('--preview', action='store_true')
     a = p.parse_args(argv)
     sys.stdout.reconfigure(encoding='utf-8')
-    status_path = os.path.join(a.data, 'justwatch-sync.json')
-    status = read_json(status_path, {})
     if a.setup:
         try:
             import keyring
@@ -179,30 +232,46 @@ def main(argv=None, open_justwatch=connect, pause=0.4):
             total = open_justwatch(account)('GetTVShowTracking', LIST, {'country': 'BR', 'language': 'en', 'viewType': 'NOT_STARTED', 'first': 1, 'cursor': '',
                                                                        'filter': {'includeTitlesWithoutUrl': True}})['tvShowTracking']['totalCount']
             keyring.set_password(SERVICE, 'account', json.dumps(account))
-            write_text(status_path, json.dumps({k: status[k] for k in ('Proven', 'Removed') if k in status} | {'Error': ''}, indent=2))
+            for files in KINDS.values():
+                status_path = os.path.join(a.data, files['status'])
+                status = read_json(status_path, {})
+                write_text(status_path, json.dumps({k: status[k] for k in ('Proven', 'Removed') if k in status} | {'Error': ''}, indent=2))
             print(f'Done: signed in to JustWatch, {total} shows not started. The hourly run does the rest.')
             return 0
         except Exception as e:
             print(f'Setup failed: {e}' if isinstance(e, RuntimeError) else f'Setup failed: {type(e).__name__}')
             return 1
+    signed_in = []
+
+    def ask(*query):
+        # One sign-in serves both lists.
+        if not signed_in:
+            signed_in.append(open_justwatch())
+        return signed_in[0](*query)
+    return max([run(kind, a, ask, pause) for kind in KINDS])
+
+
+def run(kind, a, ask, pause):
+    status_path = os.path.join(a.data, KINDS[kind]['status'])
+    status = read_json(status_path, {})
     now = datetime.datetime.now().replace(microsecond=0)
     try:
-        waiting = bool(marked(a.data))
+        waiting = bool(marked(a.data, kind))
     except (ValueError, KeyError, TypeError, AttributeError):
         waiting = True  # Damaged: let the sync below report it.
     if not a.force and not a.preview and status.get('LastAttempt'):
-        # Every run while shows wait, daily otherwise, every few hours while it fails.
+        # Every run while titles wait, daily otherwise, every few hours while it fails.
         wait = 4 if status.get('Error') else 0 if waiting else 20
         if now - datetime.datetime.fromisoformat(status['LastAttempt']) < datetime.timedelta(hours=wait):
             return 0
     status['LastAttempt'] = now.isoformat()
     code = 0
     try:
-        print('\n'.join(sync(a.data, status, a.preview, None if a.preview else open_justwatch(), pause)))
+        print('\n'.join(sync(a.data, kind, status, a.preview, ask, pause)))
         status.update(LastSuccess=now.isoformat(), Error='')
     except Exception as e:
         status['Error'] = (str(e) if isinstance(e, RuntimeError) else f'{type(e).__name__}: {e}')[:300]
-        print('JustWatch sync failed: ' + status['Error'])
+        print(f'JustWatch {kind} sync failed: ' + status['Error'])
         code = 1
     if not a.preview:
         write_text(status_path, json.dumps(status, indent=2))

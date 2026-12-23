@@ -16,6 +16,9 @@ Assert-True 'it stops at the first show JustWatch does not remove' $checks.stops
 Assert-True 'a damaged answers file stops every removal' $checks.damaged
 Assert-True 'a list read halfway is refused' $checks.short
 Assert-True 'a list that shrank by more than half is refused' $checks.shrunk
+Assert-True 'the movie list is read whole, in parts JustWatch allows' $checks.films
+Assert-True 'the first movie removal ever is one movie only' $checks.film_first
+Assert-True 'only marked movies leave the watchlist' $checks.film_marked
 Assert-True 'a refused sign-in says how to fix it' $checks.sign_in
 $watch = [IO.File]::ReadAllText((Join-Path $script:TestRoot 'watch.ps1'))
 Assert-True 'the watcher syncs JustWatch before the playlist run' ($watch.IndexOf("'justwatch-sync.ps1'") -gt 0 -and $watch.IndexOf("'justwatch-sync.ps1'") -lt $watch.IndexOf("'playlist-manager.ps1'"))

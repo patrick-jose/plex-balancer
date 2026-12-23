@@ -1,11 +1,11 @@
-# Removes the shows marked in the daily review from JustWatch and copies its list to
-# playlist-data\justwatch.json (see justwatch_sync.py).
+# Removes the shows and movies marked in the daily review from JustWatch and copies its lists to
+# playlist-data\justwatch.json and justwatch-movies.json (see justwatch_sync.py).
 #
 #   powershell -ExecutionPolicy Bypass -File .\justwatch-sync.ps1 -Setup             once, saves the JustWatch sign-in
 #   powershell -ExecutionPolicy Bypass -File .\justwatch-sync.ps1 -Force -Preview    show what would be removed
 #   powershell -ExecutionPolicy Bypass -File .\justwatch-sync.ps1 -Force             sync now
 #
-# watch.ps1 calls it every cycle; it acts when shows wait to be removed, or else about once a day.
+# watch.ps1 calls it every cycle; it acts when titles wait to be removed, or else about once a day.
 # The sign-in stays in Windows Credential Manager. To undo the setup, delete
 # "plex-balancer-justwatch" there; signing out of JustWatch everywhere also ends it.
 [CmdletBinding()]
