@@ -434,6 +434,9 @@ while ($true) {
                         # failure keeps the previous list and never stops the playlist run.
                         $kr = Invoke-Child -Script (Join-Path $PSScriptRoot 'keep-sync.ps1') -TimeoutSeconds 180
                         foreach ($line in $kr.Output) { if ($line) { Write-WatchLog ("  keep: $line") } }
+                        # Shows marked for removal in the daily review leave JustWatch. Optional too.
+                        $jr = Invoke-Child -Script (Join-Path $PSScriptRoot 'justwatch-sync.ps1') -TimeoutSeconds 600
+                        foreach ($line in $jr.Output) { if ($line) { Write-WatchLog ("  justwatch: $line") } }
                     }
                     Write-WatchLog 'checking managed playlist, missing media and update notifications'
                     $pr = Invoke-Child -Script (Join-Path $PSScriptRoot 'playlist-manager.ps1') -ScriptArgs $playlistArgs -TimeoutSeconds 900
