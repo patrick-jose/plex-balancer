@@ -8,14 +8,29 @@ function Get-PlaylistProp {
     return $p.Value
 }
 
+function Get-PlaylistBackupPath {
+    # Recovery copies live in backup\, apart from the live data. watch.ps1 expires old ones.
+    param([string]$DataDirectory, [string]$Name)
+    $root = if ([IO.Path]::GetFileName($DataDirectory) -eq 'playlist-data') { [IO.Path]::GetDirectoryName($DataDirectory) } else { $DataDirectory }
+    return [IO.Path]::Combine($root, 'backup', $Name)
+}
+
 function Write-PlaylistJson {
+    # Only the playlist state keeps its previous version; everything else can be rebuilt.
     param([string]$Path, $Value)
     $parent = [IO.Path]::GetDirectoryName($Path)
+    $backup = if ([IO.Path]::GetFileName($Path) -eq 'state.json') { Get-PlaylistBackupPath $parent 'playlist-state.json' } else { '' }
     [void][IO.Directory]::CreateDirectory($parent)
     $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $Value -Depth 30), [Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, $Path + '.bak') }
+        if ([IO.File]::Exists($Path) -and $backup) {
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($backup))
+            [IO.File]::Replace($tmp, $Path, $backup)
+            # Its age counts from now, or an idle week would expire it at once.
+            [IO.File]::SetLastWriteTime($backup, (Get-Date))
+        }
+        elseif ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
         else { [IO.File]::Move($tmp, $Path) }
     }
     finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
@@ -157,7 +172,7 @@ function Update-PlaylistMissingLedger {
     $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         [IO.File]::WriteAllText($tmp, $text, [Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, $Path + '.bak') }
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
         else { [IO.File]::Move($tmp, $Path) }
     }
     finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
@@ -607,7 +622,7 @@ function Write-PlaylistDownloadList {
             $say = @{ go = 'Go: start downloading this round'; busy = 'Round under way: finish it, then free up space'; stop = "Wait: free up $($MovieStartGB - $freeGB) GB first" }[$light]
             $body += "<div class=`"light`" data-light=`"$light`"><span class=`"lamps`" aria-hidden=`"true`"><i></i><i></i><i></i></span><div><strong>$say</strong><span>$freeGB GB free across all drives. Movies start at $MovieStartGB GB.</span></div></div>"
         }
-        $body += '<ol class="cards">'
+        $body += "<ol class=`"cards`" data-open=`"$open`" data-size=`"$size`">"
         foreach ($movie in $landed) {
             $body += "<li class=`"card landed`"><div class=`"art`">$(& $poster $movie.Poster $movie.Title 'w342')</div><h3>$(& $encode $movie.Title)</h3><p class=`"facts`">In Plex</p></li>"
         }
@@ -845,9 +860,44 @@ footer p { margin: 0 0 4px; }
     node.onclick = action;
     return node;
   };
+  // Rounds always hold five: when a movie goes, the next ones move up at once.
+  const cards = document.querySelector('.cards'), rounds = [...document.querySelectorAll('#later details')];
+  const current = films.filter(f => f.matches('.card')), rows = films.filter(f => !f.matches('.card')), promoted = new Map();
+  const asCard = row => {
+    if (promoted.has(row)) return promoted.get(row);
+    const card = make('li', 'card', ''), art = make('div', 'art', ''), acts = make('div', 'acts', ''), title = make('h3', 'title', row.querySelector('.title').textContent);
+    const poster = row.querySelector('.thumb').firstElementChild.cloneNode(true), search = row.querySelector('.go');
+    if (poster.src) poster.src = poster.src.replace('/w92/', '/w342/');
+    art.append(poster);
+    card.append(art, title, ...[...row.querySelectorAll('.original, .facts, .scores')].map(n => n.cloneNode(true)));
+    if (search) acts.append(search.cloneNode(true));
+    acts.append(button('Remove', title.textContent, () => put({ action: 'remove', text: row.dataset.note })));
+    card.append(acts);
+    promoted.set(row, card);
+    return card;
+  };
+  const refill = () => {
+    if (!cards) return;
+    const size = +cards.dataset.size, left = rows.filter(r => !r.classList.contains('gone'));
+    let free = +cards.dataset.open - current.filter(f => !f.classList.contains('gone')).length;
+    // Like the hourly run, a movie that is not out yet never takes a slot in the current round.
+    const up = left.filter(r => !r.querySelector('.soon') && free-- > 0), later = left.filter(r => !up.includes(r));
+    for (const card of promoted.values()) card.remove();
+    cards.append(...up.map(asCard));
+    rounds.forEach((round, i) => {
+      const slice = later.slice(i * size, (i + 1) * size);
+      round.querySelector('ol').replaceChildren(...slice);
+      round.querySelector('.names').textContent = slice.map(r => r.querySelector('.title').textContent).join(', ');
+      round.hidden = !slice.length;
+    });
+    const section = document.getElementById('later');
+    if (section) section.hidden = !later.length;
+    if (find && find.value) find.oninput();
+  };
   const show = () => {
     const list = read(), gone = new Set(list.filter(c => c.action === 'remove').map(c => c.text));
     for (const film of films) film.classList.toggle('gone', gone.has(film.dataset.note));
+    refill();
     pending.replaceChildren(...list.map(c => {
       const row = make('li', '', ''), what = make('div', 'what', '');
       what.append(make('span', 'title', c.text), make('span', 'facts', (c.action === 'remove' ? 'Remove' : c.place === 'top' ? 'Add first' : 'Add last') + ', on the next hourly sync'));
@@ -898,7 +948,7 @@ $style
 <main>
 <header><div><h1>To download</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).</p></div>$space</header>
 $($body -join "`n")
-<footer>$(-join @($notes | ForEach-Object { "<p>$(& $encode $_)</p>" }))<p>Updated by playlist-manager.ps1 on every run. Watched episodes are excluded. So are watched movies. History: LIBRARY-MISSING-DETAILS.md. Posters and film data from TMDb, scores from OMDb and Plex.</p></footer>
+$(if ($notes.Count) { '<footer>' + (-join @($notes | ForEach-Object { "<p>$(& $encode $_)</p>" })) + '</footer>' })
 </main>
 <script>
 $code
@@ -912,7 +962,7 @@ $code
     $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         [IO.File]::WriteAllText($tmp, $text, [Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, $Path + '.bak') }
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
         else { [IO.File]::Move($tmp, $Path) }
     }
     finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }

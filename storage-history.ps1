@@ -77,7 +77,15 @@ function Save-StorageIndex {
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
     $tmp = $Path + '.tmp'
     [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $Index -Depth 12), [Text.UTF8Encoding]::new($false))
-    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, $Path + '.bak') }
+    if ([IO.File]::Exists($Path)) {
+        # The previous index is kept in backup\, apart from the live history.
+        $folder = [IO.Path]::GetDirectoryName($Path)
+        if ([IO.Path]::GetFileName($folder) -eq 'storage-history') { $folder = [IO.Path]::GetDirectoryName($folder) }
+        $backup = [IO.Path]::Combine($folder, 'backup', 'storage-index.json')
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($backup))
+        [IO.File]::Replace($tmp, $Path, $backup)
+        [IO.File]::SetLastWriteTime($backup, (Get-Date))
+    }
     else { [IO.File]::Move($tmp, $Path) }
 }
 
@@ -377,7 +385,7 @@ function Invoke-StorageIngest {
         [void][IO.Directory]::CreateDirectory($DataDirectory)
         $tmp = $statePath + '.tmp'
         [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $state -Depth 6), [Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($statePath)) { [IO.File]::Replace($tmp, $statePath, $statePath + '.bak') }
+        if ([IO.File]::Exists($statePath)) { [IO.File]::Replace($tmp, $statePath, [NullString]::Value) }
         else { [IO.File]::Move($tmp, $statePath) }
     }
     return [pscustomobject]@{ Events = @($events) }

@@ -60,7 +60,7 @@ try {
     Write-Host 'Original source playlist and media files are never changed.'
 
     if ($Apply) {
-        $archive = Join-Path $script:PlaylistData ('before-item-removal-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.json')
+        $archive = Get-PlaylistBackupPath $script:PlaylistData ('playlist-before-item-removal-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.json')
         Write-PlaylistJson $archive ([pscustomobject]@{ PreviousState = $state; BeforeRemoval = $current; AfterRemoval = $desired })
         $state.Queue = $desired
         $state.BaseQueue = $desired

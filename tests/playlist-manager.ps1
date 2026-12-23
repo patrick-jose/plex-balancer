@@ -697,7 +697,10 @@ try {
     Write-PlaylistJson $path ([pscustomobject]@{ Count = 1 })
     Write-PlaylistJson $path ([pscustomobject]@{ Count = 2 })
     Assert-Equal 'atomic state replace saves current intent' ([IO.File]::ReadAllText($path)|ConvertFrom-Json).Count 2
-    Assert-Equal 'atomic state replace keeps previous intent as backup' ([IO.File]::ReadAllText($path+'.bak')|ConvertFrom-Json).Count 1
+    Assert-Equal 'atomic state replace keeps previous intent as backup' ([IO.File]::ReadAllText((Join-Path $tmp 'backup\playlist-state.json'))|ConvertFrom-Json).Count 1
+    Assert-Equal 'recovery copies of the real data go to the project backup folder' (Get-PlaylistBackupPath 'C:\x\playlist-data' 'a.json') 'C:\x\backup\a.json'
+    1..2 | ForEach-Object { Write-PlaylistJson (Join-Path $tmp 'other.json') ([pscustomobject]@{ Count = $_ }) }
+    Assert-Equal 'other files are replaced without leaving a copy' @(Get-ChildItem $tmp -Recurse -File).Count 3
     Assert-Equal 'state writer leaves no temporary files' @(Get-ChildItem $tmp -Filter '*.tmp').Count 0
 }
 finally { if(Test-Path $tmp){ Remove-Item -LiteralPath $tmp -Recurse -Force } }
@@ -755,8 +758,6 @@ try {
     Assert-True 'download list includes the air date when known' ($dlText -match 'aired 2026-11-17<')
     Assert-True 'download list sorts by show then episode' ($dlText.IndexOf('Alpha Show') -lt $dlText.IndexOf('Zeta Show') -and $dlText.IndexOf('S02E10') -lt $dlText.IndexOf('S02E11'))
     Assert-True 'download list counts episodes and shows' ($dlText -match '3 episodes across 2 shows')
-    Assert-True 'download list points at the detail archive' ($dlText -match 'LIBRARY-MISSING-DETAILS\.md')
-    Assert-True 'download list says watched episodes are excluded' ($dlText -match 'Watched episodes are excluded\.')
     $searchTemplate = 'https://example.com/?q={query}&x=a%20b'
     Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems $dlItems -SearchUrl $searchTemplate
     Assert-True 'download list links each episode to its search' ([IO.File]::ReadAllText($downloadTmp).Contains('<a href="https://example.com/?q=alpha%20show%20s01e04&amp;x=a%20b" target="_blank"'))
@@ -853,6 +854,7 @@ $wantedTmp = Join-Path ([IO.Path]::GetTempPath()) ('wanted-movies-' + [guid]::Ne
     $page = [IO.File]::ReadAllText($pagePath)
     Assert-True 'episodes come before the movie round and its light' ($page.IndexOf('Some Show</h2>') -gt 0 -and $page.IndexOf('Some Show</h2>') -lt $page.IndexOf('class="light"'))
     Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu', 'Mike')) -SyncedChange '2026-01-01T10:00:00.000Z'
+    Assert-True 'the page knows how many slots the round has left to fill' ([IO.File]::ReadAllText($pagePath).Contains('data-open="5" data-size="5"'))
     Assert-True 'the page knows which of its changes were synced' ([IO.File]::ReadAllText($pagePath).Contains('data-synced="2026-01-01T10:00:00.000Z"'))
     $script:omdbCalls = @()
     function Invoke-PlaylistOmdb {
@@ -993,8 +995,7 @@ Assert-True 'manager does not add download items from the move logs' `
 Assert-True 'manager excludes watched episodes from the download list' `
     ($managerSource.Contains('$watchedEpisodeIds = @()') -and
      $managerSource.Contains('$watchedEpisodeIds = @($watchedEpisodeIds | Select-Object -Unique)') -and
-     $managerSource.Contains('Get-PlaylistTvStatus $show $episodes $anchor $collectionAnchor $watchedEpisodeIds') -and
-     $libSource.Contains('Watched episodes are excluded'))
+     $managerSource.Contains('Get-PlaylistTvStatus $show $episodes $anchor $collectionAnchor $watchedEpisodeIds'))
 Assert-True 'manager builds the download list from the cursor-independent missing set' `
     ($managerSource.Contains('$toDownload = @(Get-PlaylistProp $st ''DownloadMissing'' @($st.Missing))') -and
      $managerSource.Contains('$collectionAnchor = if ($seed.Count)') -and

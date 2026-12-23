@@ -85,7 +85,7 @@ try {
     $transaction = [pscustomobject]@{ At=(Get-Date).ToString('o'); Item=$item; Path=$path; Bytes=$bytes
         Reason='User-confirmed watched from managed playlist; Plex watched; no active session; torrent check omitted by user policy'
         Status='Pending'; Deleted=$false; QueueUpdated=$false }
-    Write-PlaylistJson (Join-Path $data ('before-retirement-'+$item.Key+'.json')) $state
+    Write-PlaylistJson (Get-PlaylistBackupPath $data 'playlist-before-latest-retirement.json') $state
     Write-PlaylistJson $transactionPath $transaction
     # The shared helper clears ReadOnly only for this confirmed deletion and
     # restores attributes if exclusive deletion fails. No folder recursion.

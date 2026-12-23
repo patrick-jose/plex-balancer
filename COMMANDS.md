@@ -44,7 +44,7 @@ to.
 | `Run-Tests.ps1` | Runs every suite and reports one verdict. Start here - see [Tests](#tests). |
 | `COMMANDS.md` | This file. |
 | `tests\` | Test suites. Run them before trusting a change - see [Tests](#tests). |
-| `backup\` | Snapshots and working copies. Expires on `logRetentionDays`; never committed. |
+| `backup\` | Snapshots, working copies, and the scripts' own recovery copies (`playlist-*.json`, `storage-index.json`), which are renewed as they run. Expires on `logRetentionDays`; never committed. |
 
 Drive roles as currently configured.
 

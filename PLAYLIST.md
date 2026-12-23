@@ -57,7 +57,7 @@ The first implementation violated this rule by rebuilding two full rounds,
 moving the head to The Bear and dropping four existing episodes. Those four
 actually belonged to complete manual cycles: the rebuild had ignored the viewing
 head's mid-cycle offset. That was
-incorrect, NOT intended behavior. `playlist-restore-order.ps1 -Apply` restored
+incorrect, NOT intended behavior. A one-time script, since removed, restored
 the 135-item original order from the protected snapshot and rebased state to
 version 2 with an immutable `BaseQueue`. A read-only continuation preview then
 proposed zero additions/removals. Local automatic maintenance is paused pending
@@ -143,10 +143,11 @@ for inspection rather than reintroducing a deleted item.
 ```
 
 Personal configuration is Git-ignored. `playlist-data\` holds durable intended
-queue, atomic state/previous-state backup, initial and latest apply snapshots,
-metadata cache, `queue.md`, `last-result.json` and deduplicated notifications.
+queue, atomic state, metadata cache, `queue.md`, `last-result.json` and deduplicated notifications.
 It is also Git-ignored and is NOT subject to dated audit-log pruning: losing
 this state would lose the information needed to detect disappearing entries.
+Recovery copies are in `backup\`: the previous state (`playlist-state.json`) and the
+playlist before the latest apply and before the latest retirement.
 
 With `maintenanceEnabled: true` and an initialized state, the existing hourly
 watcher runs playlist maintenance after balancing/reconcile, regardless of drive

@@ -141,7 +141,7 @@ try {
                 $transaction = [pscustomobject]@{ At=(Get-Date).ToString('o'); Item=$head; Path=$path; Bytes=$bytes
                     Reason='Automatic retirement: Plex-watched managed-playlist item; no active session; torrent check omitted by user policy'
                     Status='Pending'; Deleted=$false; QueueUpdated=$false }
-                Write-PlaylistJson (Join-Path $DataDirectory ('before-retirement-'+$head.Key+'.json')) $State
+                Write-PlaylistJson (Get-PlaylistBackupPath $DataDirectory 'playlist-before-latest-retirement.json') $State
                 Write-PlaylistJson $transactionPath $transaction
             }
             try {
@@ -297,10 +297,7 @@ try {
     }
     if ($Apply) {
         $backup = [pscustomobject]@{ At = (Get-Date).ToString('o'); SourceId = $script:SourcePlaylistId; TargetId = $script:ManagedPlaylistId; Source = $original; Target = $current }
-        Write-PlaylistJson -Path (Join-Path $script:PlaylistData 'before-latest-apply.json') -Value $backup
-        # Keep a fixed first-apply snapshot. It is recovery data, not an audit log.
-        $firstBackup = Join-Path $script:PlaylistData 'before-first-apply.json'
-        if (-not (Test-Path -LiteralPath $firstBackup)) { Write-PlaylistJson $firstBackup $backup }
+        Write-PlaylistJson -Path (Get-PlaylistBackupPath $script:PlaylistData 'playlist-before-latest-apply.json') -Value $backup
     }
     if (-not (Get-PlaylistTmdbCredential).Configured) {
         Add-PlaylistAlert 'tmdb-credential' 'TMDb credential missing. TV ending/missing-release checks and online franchise resolution are unavailable. Manual replacement pairs and conservative title/theme grouping remain usable.'
