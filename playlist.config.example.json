@@ -2,6 +2,7 @@
     "serverUrl":  "http://127.0.0.1:32400",
     "tmdbReadToken":  "",
     "tmdbApiKey":  "",
+    "omdbApiKey":  "",
     "sourcePlaylist":  "Patrick",
     "managedPlaylist":  "Patrick Automated",
     "rotationSize":  25,
@@ -10,6 +11,7 @@
     "missingMediaLedgerPath":  "LIBRARY-MISSING-DETAILS.md",
     "downloadListPath":  "LIBRARY-MISSING.html",
     "downloadSearchUrl":  "https://example.com/search?q={query}",
+    "movieRoundMinFreeGB":  250,
     "randomSeed":  20261024,
     "replacements":  [
 

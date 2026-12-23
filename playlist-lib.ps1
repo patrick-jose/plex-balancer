@@ -255,74 +255,654 @@ function Get-PlaylistSearchUrl {
     # Release names have no accents or punctuation, so search on plain words only.
     param([string]$Template, [string]$Show, [int]$Season, [int]$Episode)
     if (-not $Template -or -not $Template.Contains('{query}')) { return '' }
-    $query = '{0} s{1:00}e{2:00}' -f (ConvertTo-PlaylistPlainText $Show), $Season, $Episode
+    $query = ConvertTo-PlaylistPlainText $Show
+    # Movies pass only their title and year.
+    if ($Season -or $Episode) { $query += ' s{0:00}e{1:00}' -f $Season, $Episode }
     return $Template.Replace('{query}', [uri]::EscapeDataString($query))
 }
 
+# --- Wanted movies -----------------------------------------------------------
+# playlist-data/filmes.txt holds one wanted movie per line ("Title 2026"). The
+# matched TMDb ids are kept beside it, so a title is only searched for once.
+function ConvertFrom-PlaylistWantedLine {
+    param([string]$Text)
+    $title = $Text.Trim(); $year = 0
+    $m = [regex]::Match($title, '^(?<title>.+?)\s+\(?(?<year>(?:19|20)\d{2})\)?$')
+    if ($m.Success -and [int]$m.Groups['year'].Value -le (Get-Date).Year + 10) {
+        $title = $m.Groups['title'].Value; $year = [int]$m.Groups['year'].Value
+    }
+    return [pscustomobject]@{ Names = @($title -split '\s+/\s+' | Where-Object { $_ }); Year = $year }
+}
+
+function Find-PlaylistWantedMovie {
+    # Accept only one exact title (and year, when written). Anything else is left
+    # for the user to settle instead of guessing between remakes.
+    param([string]$Text)
+    $wanted = ConvertFrom-PlaylistWantedLine $Text
+    $hits = @{}
+    foreach ($name in $wanted.Names) {
+        $plain = ConvertTo-PlaylistPlainText $name
+        $path = 'search/movie?query=' + [uri]::EscapeDataString($name)
+        if ($wanted.Year) { $path += '&year=' + $wanted.Year }
+        foreach ($r in @((Get-PlaylistMetadata $path).results | Where-Object { $_ })) {
+            if ($plain -notin @((ConvertTo-PlaylistPlainText $r.title), (ConvertTo-PlaylistPlainText $r.original_title))) { continue }
+            $hits[[string]$r.id] = $r
+        }
+    }
+    if ($wanted.Year) {
+        $sameYear = @($hits.Values | Where-Object { [string]$_.release_date -like "$($wanted.Year)-*" })
+        if ($sameYear.Count -eq 1) { return [string]$sameYear[0].id }
+    }
+    if ($hits.Count -eq 1) { return [string]@($hits.Keys)[0] }
+    return ''
+}
+
+function Get-PlaylistMovedFiles {
+    # Names of files the balancer moved that still exist at their new path.
+    param([string]$LogDirectory)
+    $names = @{}
+    if (-not $LogDirectory -or -not (Test-Path -LiteralPath $LogDirectory -PathType Container)) { return $names }
+    foreach ($file in @(Get-ChildItem -LiteralPath $LogDirectory -Filter 'moves-*.jsonl' -File)) {
+        foreach ($line in [IO.File]::ReadAllLines($file.FullName, [Text.Encoding]::UTF8)) {
+            if (-not $line.Contains('"moved"')) { continue }
+            try { $event = $line | ConvertFrom-Json } catch { continue }
+            $dest = [string](Get-PlaylistProp $event 'dest' '')
+            if ($event.event -eq 'moved' -and $dest -and (Test-Path -LiteralPath $dest)) { $names[[IO.Path]::GetFileName($dest)] = $dest }
+        }
+    }
+    return $names
+}
+
+function Get-PlaylistWantedMovies {
+    # Listed when not in Plex and not watched. Unlike episodes, unreleased movies stay
+    # listed too (Released = false), because the user put them there. TMDb numbers movies
+    # and episodes separately, so only movie items may be passed in.
+    param([string]$ListPath, [string]$MatchPath, [object[]]$Library = @(), [string[]]$WatchedIds = @(), [hashtable]$MovedFiles = @{})
+    $result = [pscustomobject]@{ Missing = @(); Unreleased = 0; Unmatched = 0; Failed = 0 }
+    if (-not (Test-Path -LiteralPath $ListPath)) { return $result }
+    $known = @{}
+    if (Test-Path -LiteralPath $MatchPath) {
+        foreach ($entry in @([IO.File]::ReadAllText($MatchPath) | ConvertFrom-Json | ForEach-Object { $_ })) { $known[[string]$entry.Text] = $entry }
+    }
+    $before = ConvertTo-Json -InputObject @($known.Values | Sort-Object Text) -Depth 5
+    $today = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    $seen = @{}
+    foreach ($line in [IO.File]::ReadAllLines($ListPath, [Text.Encoding]::UTF8)) {
+        $text = $line.Trim()
+        if (-not $text -or $text.StartsWith('#')) { continue }
+        if (-not $known.ContainsKey($text)) {
+            $known[$text] = [pscustomobject]@{ Text = $text; TmdbId = ''; Title = ''; ReleaseDate = ''; Watched = $false; File = '' }
+        }
+        $entry = $known[$text]
+        $hasDetails = $null -ne $entry.PSObject.Properties['Original']
+        try {
+            if (-not $entry.TmdbId) { $entry.TmdbId = Find-PlaylistWantedMovie $text }
+            # A past release date is settled; a missing or future one can still change.
+            if ($entry.TmdbId -and (-not $hasDetails -or -not $entry.Title -or -not $entry.ReleaseDate -or $entry.ReleaseDate -gt $today)) {
+                $detail = Get-PlaylistMetadata "movie/$($entry.TmdbId)"
+                $entry.Title = [string]$detail.title; $entry.ReleaseDate = [string]$detail.release_date
+                $entry | Add-Member -NotePropertyName Poster -NotePropertyValue ([string](Get-PlaylistProp $detail 'poster_path' '')) -Force
+                $entry | Add-Member -NotePropertyName Genres -NotePropertyValue (@(Get-PlaylistProp $detail 'genres' @() | Select-Object -First 2 | ForEach-Object name) -join ', ') -Force
+                # A film from a non-English country keeps its original name beside the English one.
+                $original = if ((Get-PlaylistProp $detail 'original_language' 'en') -ne 'en') { [string](Get-PlaylistProp $detail 'original_title' '') } else { '' }
+                if ($original -ceq $entry.Title) { $original = '' }
+                $entry | Add-Member -NotePropertyName Original -NotePropertyValue $original -Force
+                $entry | Add-Member -NotePropertyName ImdbId -NotePropertyValue ([string](Get-PlaylistProp $detail 'imdb_id' '')) -Force
+                $entry | Add-Member -NotePropertyName Runtime -NotePropertyValue ([int](Get-PlaylistProp $detail 'runtime' 0)) -Force
+            }
+        }
+        catch { $result.Failed++ }
+        if (-not $entry.TmdbId) {
+            if ($seen.ContainsKey($text)) { continue }
+            $seen[$text] = $true; $result.Unmatched++
+            $result.Missing += [pscustomobject]@{ Title = $text; ReleaseDate = ''; Query = $text; Matched = $false; Id = ''; Note = $text; Poster = ''; Genres = ''; Runtime = 0 }
+            continue
+        }
+        if ($seen.ContainsKey($entry.TmdbId)) { continue }
+        $seen[$entry.TmdbId] = $true
+        $id = 'tmdb://' + $entry.TmdbId
+        $local = @($Library | Where-Object { $_.Type -eq 'movie' -and $id -in $_.Ids })
+        if ($local.Count) {
+            if (@($local | Where-Object Watched).Count) { $entry.Watched = $true }
+            $path = @($local | ForEach-Object Paths | Where-Object { $_ } | Select-Object -First 1)
+            if ($path.Count) { $entry.File = [IO.Path]::GetFileName($path[0]) }
+            continue
+        }
+        if ($id -in $WatchedIds) { $entry.Watched = $true }
+        if ($entry.Watched -or ($entry.File -and $MovedFiles.ContainsKey($entry.File))) { continue }
+        $released = [bool]($entry.ReleaseDate -and $entry.ReleaseDate -le $today)
+        if (-not $released) { $result.Unreleased++ }
+        $year = if ($entry.ReleaseDate) { ' ' + $entry.ReleaseDate.Substring(0, 4) } else { '' }
+        $title = if ($entry.Title) { $entry.Title } else { $text }
+        $result.Missing += [pscustomobject]@{ Title = $title; ReleaseDate = $entry.ReleaseDate; Query = "$title$year"; Matched = $true; Released = $released
+            Id = $id; Note = $text; Original = [string](Get-PlaylistProp $entry 'Original' ''); ImdbId = [string](Get-PlaylistProp $entry 'ImdbId' ''); Poster = [string](Get-PlaylistProp $entry 'Poster' ''); Genres = [string](Get-PlaylistProp $entry 'Genres' ''); Runtime = [int](Get-PlaylistProp $entry 'Runtime' 0) }
+    }
+    $after = @($known.Values | Sort-Object Text)
+    if ((ConvertTo-Json -InputObject $after -Depth 5) -cne $before) { Write-PlaylistJson -Path $MatchPath -Value $after }
+    return $result
+}
+
+function Update-PlaylistMovieRound {
+    # The user downloads five movies, lets them land, then starts the next five, to
+    # keep local storage under control. A wanted movie that reaches Plex fills a slot
+    # whichever one it is; open slots always follow the note's current order.
+    param($Movies, [string]$StatePath, [object[]]$Library = @(), [string[]]$WatchedIds = @(), [int]$Size = 5)
+    $round = [pscustomobject]@{ Number = 1; Size = $Size; Landed = @(); Waiting = @() }
+    if (Test-Path -LiteralPath $StatePath) {
+        $saved = [IO.File]::ReadAllText($StatePath) | ConvertFrom-Json
+        $round.Number = [int](Get-PlaylistProp $saved 'Number' 1)
+        $round.Landed = @(Get-PlaylistProp $saved 'Landed' @())
+        $round.Waiting = @(Get-PlaylistProp $saved 'Waiting' @())
+    }
+    $missing = @($Movies.Missing | Where-Object { $_.Id })
+    $missingIds = @($missing | ForEach-Object Id)
+    $ownedIds = @($Library | Where-Object { $_.Type -eq 'movie' } | ForEach-Object Ids) + @($WatchedIds)
+    $round.Landed = @($round.Landed | Where-Object { $_.Id -notin $missingIds })
+    $landedIds = @($round.Landed | ForEach-Object Id)
+    foreach ($item in $round.Waiting) {
+        if ($item.Id -in $ownedIds -and $item.Id -notin $missingIds -and $item.Id -notin $landedIds) { $round.Landed += $item }
+    }
+    while ($round.Landed.Count -ge $Size) {
+        $round.Number++
+        $round.Landed = @($round.Landed | Select-Object -Skip $Size)
+    }
+    $round.Waiting = @($missing | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Title = $_.Title; Poster = $_.Poster } })
+    Write-PlaylistJson -Path $StatePath -Value $round
+    return $round
+}
+
+function Invoke-PlaylistOmdb {
+    param([string]$Query, [string]$ApiKey)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    try { return Invoke-RestMethod -Uri ("https://www.omdbapi.com/?$Query&apikey=" + [uri]::EscapeDataString($ApiKey)) -TimeoutSec 20 -ErrorAction Stop }
+    catch { throw 'OMDb request failed (check omdbApiKey or the daily limit); request URL suppressed.' }
+}
+
+function Invoke-PlaylistPlexScores {
+    # Plex's own metadata service knows both Rotten Tomatoes scores, also for titles outside the library.
+    param([string]$ImdbId, [switch]$Show)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $type = if ($Show) { 2 } else { 1 }
+    try { return Invoke-RestMethod -Uri "https://metadata.provider.plex.tv/library/metadata/matches?type=$type&guid=imdb%3A%2F%2F$ImdbId" -Headers $script:PlaylistHeaders -TimeoutSec 20 -ErrorAction Stop }
+    catch { throw 'Plex metadata request failed; Rotten Tomatoes scores were not updated.' }
+}
+
+function Get-PlaylistRating {
+    # IMDb scores through OMDb, Rotten Tomatoes ones (critics and public) through Plex. Saved, because the free key allows
+    # 1000 requests a day: new or unrated titles are asked again after 2 days, others
+    # after 30. After one failure the rest of the run uses only what is saved.
+    param([string]$ImdbId, [int]$Season = 0, [int]$Episode = 0, [string]$ReleaseDate = '', [hashtable]$Cache, [string]$ApiKey, [switch]$Show)
+    $none = [pscustomobject]@{ Imdb = ''; Rotten = ''; Audience = ''; ImdbId = ''; RottenUrl = ''; At = '' }
+    if ($ImdbId -notmatch '^tt\d+$') { return $none }
+    $key = if ($Episode) { "$ImdbId/$Season/$Episode" } else { $ImdbId }
+    $saved = $Cache[$key]
+    # Scores saved before the page linked to both sites are asked for again.
+    if ($saved -and $saved.PSObject.Properties['RottenUrl']) {
+        $settled = $saved.Imdb -and $ReleaseDate -and $ReleaseDate -lt (Get-Date).AddDays(-90).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        $days = if ($settled) { 30 } else { 2 }
+        if ([datetime]$saved.At -gt (Get-Date).AddDays(-$days)) { return $saved }
+    }
+    if (-not $ApiKey -or $Cache['failed']) { if ($saved) { return $saved } else { return $none } }
+    $query = "i=$ImdbId&tomatoes=true"
+    if ($Episode) { $query += "&Season=$Season&Episode=$Episode" }
+    try {
+        $answer = Invoke-PlaylistOmdb -Query $query -ApiKey $ApiKey
+        # Rotten Tomatoes has no scores for single episodes.
+        $match = if (-not $Episode) { (Invoke-PlaylistPlexScores -ImdbId $ImdbId -Show:$Show).SelectSingleNode('/MediaContainer/*[@guid]') }
+    }
+    catch {
+        $Cache['failed'] = $_.Exception.Message
+        if ($saved) { return $saved } else { return $none }
+    }
+    $imdb = [string](Get-PlaylistProp $answer 'imdbRating' '')
+    $rotten = [string](Get-PlaylistProp $answer 'Ratings' @() | Where-Object { $_.Source -eq 'Rotten Tomatoes' } | Select-Object -First 1 -ExpandProperty Value)
+    # Plex gives them as 9.7 for 97%, and uses other sites when Rotten Tomatoes has none.
+    $percent = {
+        param($Value, $Source)
+        if ($Value -and $Source -like 'rottentomatoes:*') { [string][int][math]::Round([double]::Parse($Value, [Globalization.CultureInfo]::InvariantCulture) * 10) + '%' } else { '' }
+    }
+    # An episode has its own IMDb page. The http addresses OMDb still has are old and dead.
+    $pageId = [string](Get-PlaylistProp $answer 'imdbID' '')
+    if ($pageId -notmatch '^tt\d+$') { $pageId = $ImdbId }
+    $rottenUrl = [string](Get-PlaylistProp $answer 'tomatoURL' '')
+    if ($rottenUrl -notmatch '^https://(www\.)?rottentomatoes\.com/[\w./-]+$') { $rottenUrl = '' }
+    $audience = ''
+    if ($match) {
+        $critics = & $percent $match.GetAttribute('rating') $match.GetAttribute('ratingImage')
+        if ($critics) { $rotten = $critics }
+        $audience = & $percent $match.GetAttribute('audienceRating') $match.GetAttribute('audienceRatingImage')
+    }
+    $rating = [pscustomobject]@{ Imdb = $(if ($imdb -match '^\d+(\.\d)?$') { $imdb } else { '' }); Rotten = $(if ($rotten -match '^\d+%$') { $rotten } else { '' }); Audience = $audience; ImdbId = $pageId; RottenUrl = $rottenUrl; At = (Get-Date).ToString('o') }
+    $Cache[$key] = $rating
+    return $rating
+}
+
+function Add-PlaylistRatings {
+    # Puts Rating on movies and episodes, and ShowRating on episodes.
+    param([object[]]$Movies = @(), [object[]]$Episodes = @(), [string]$CachePath, [string]$ApiKey)
+    $cache = @{}
+    if (Test-Path -LiteralPath $CachePath) {
+        foreach ($p in ([IO.File]::ReadAllText($CachePath) | ConvertFrom-Json).PSObject.Properties) { $cache[$p.Name] = $p.Value }
+    }
+    foreach ($movie in $Movies) {
+        $rating = Get-PlaylistRating -ImdbId (Get-PlaylistProp $movie 'ImdbId' '') -ReleaseDate $movie.ReleaseDate -Cache $cache -ApiKey $ApiKey
+        $movie | Add-Member -NotePropertyName Rating -NotePropertyValue $rating -Force
+    }
+    foreach ($item in $Episodes) {
+        $show = [string](Get-PlaylistProp $item 'ShowImdbId' '')
+        $item | Add-Member -NotePropertyName ShowRating -NotePropertyValue (Get-PlaylistRating -ImdbId $show -Show -Cache $cache -ApiKey $ApiKey) -Force
+        $item | Add-Member -NotePropertyName Rating -NotePropertyValue (Get-PlaylistRating -ImdbId $show -Season $item.Season -Episode $item.Episode -ReleaseDate $item.AirDate -Cache $cache -ApiKey $ApiKey) -Force
+    }
+    $failure = [string]$cache['failed']; $cache.Remove('failed')
+    if ($ApiKey -and $cache.Count) { Write-PlaylistJson -Path $CachePath -Value $cache }
+    return $failure
+}
+
+function Get-PlaylistDriveSpace {
+    # Free space on every drive that holds a library root; absent drives are left out.
+    param([string]$ConfigPath)
+    if (-not (Test-Path -LiteralPath $ConfigPath)) { return @() }
+    $cfg = [IO.File]::ReadAllText($ConfigPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $letters = @($cfg.libraries | ForEach-Object { $_.roots } | Where-Object { $_ -match '^[A-Za-z]:' } | ForEach-Object { $_.Substring(0, 1).ToUpperInvariant() } | Select-Object -Unique)
+    foreach ($letter in $letters) {
+        try {
+            $drive = [IO.DriveInfo]::new($letter)
+            if ($drive.IsReady) { [pscustomobject]@{ Letter = $letter; Free = $drive.AvailableFreeSpace; Total = $drive.TotalSize } }
+        }
+        catch { }
+    }
+}
+
 function Write-PlaylistDownloadList {
-    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '')
+    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '')
     $items = @($DownloadItems | Sort-Object Show, Season, Episode)
+    # Never sort these: the order of the user's note is their download priority.
+    $movieItems = @(if ($Movies) { $Movies.Missing })
     $encode = { param($Text) [Net.WebUtility]::HtmlEncode([string]$Text) }
-    $episodeWord = if ($items.Count -eq 1) { 'episode' } else { 'episodes' }
-    $body = @()
+    $poster = {
+        param($File, $Title, $Size)
+        if ($File -match '^/[\w.-]+$') { "<img src=`"https://image.tmdb.org/t/p/$Size$File`" alt=`"`" loading=`"lazy`" referrerpolicy=`"no-referrer`">" }
+        else { "<span class=`"noposter`" aria-hidden=`"true`">$(& $encode ([string]$Title).Substring(0, 1))</span>" }
+    }
+    $searchLink = {
+        param($Url, $Name, $Class)
+        if ($Url -match '^https?://') { "<a href=`"$(& $encode $Url)`" target=`"_blank`" rel=`"noopener noreferrer`" class=`"$Class`" aria-label=`"Search for $(& $encode $Name)`">Search</a>" }
+    }
+    $scores = {
+        param($Rating, $Name)
+        $parts = @()
+        $link = { param($Url, $Site, $Inner) "<a href=`"$(& $encode $Url)`" target=`"_blank`" rel=`"noopener noreferrer`" title=`"$Site`">$Inner</a>" }
+        if (Get-PlaylistProp $Rating 'Imdb' '') { 
+            $inner = "<i class=`"imdb`">IMDb</i>$(& $encode $Rating.Imdb)"
+            $id = [string](Get-PlaylistProp $Rating 'ImdbId' '')
+            $parts += if ($id) { & $link "https://www.imdb.com/title/$id/" 'IMDb' $inner } else { "<span title=`"IMDb`">$inner</span>" }
+        }
+        foreach ($kind in @(@('Rotten', 'critics', 'critics'), @('Audience', 'audience', 'public'))) {
+            $value = [string](Get-PlaylistProp $Rating $kind[0] '')
+            if ($value -notmatch '^\d+%$') { continue }
+            # The site's own rule: 60% and up is fresh.
+            $state = if ([int]$value.TrimEnd('%') -ge 60) { 'fresh' } else { 'rotten' }
+            # Without the exact page, a search for the title.
+            $url = [string](Get-PlaylistProp $Rating 'RottenUrl' '')
+            if (-not $url) { $url = 'https://www.rottentomatoes.com/search?search=' + [uri]::EscapeDataString([string]$Name) }
+            $parts += & $link $url "Rotten Tomatoes, $($kind[2])" "<img src=`"playlist-data/icons/$($kind[1])-$state.svg`" alt=`"$($kind[2])`">$value"
+        }
+        if ($parts.Count) { "<span class=`"scores`">$(-join $parts)</span>" }
+    }
+    $original = {
+        param($Movie)
+        $name = [string](Get-PlaylistProp $Movie 'Original' '')
+        if ($name) { "<span class=`"original`" dir=`"auto`">$(& $encode $name)</span>" }
+    }
+    $movieFacts = {
+        param($Movie)
+        if (-not $Movie.Matched) { return 'not matched on TMDb' }
+        $facts = @(if (-not (Get-PlaylistProp $Movie 'Released' $true)) { if ($Movie.ReleaseDate) { "out $($Movie.ReleaseDate)" } else { 'no release date yet' } } else { $Movie.ReleaseDate.Substring(0, 4) })
+        $minutes = [int](Get-PlaylistProp $Movie 'Runtime' 0)
+        if ($minutes) { $facts += '{0}h{1:00}' -f [math]::Floor($minutes / 60), ($minutes % 60) }
+        if (Get-PlaylistProp $Movie 'Genres' '') { $facts += [string]$Movie.Genres }
+        return ($facts -join ' &middot; ').Replace('&middot;', [string][char]0xB7)
+    }
+    $summary = @(); $body = @()
+
+    # Episodes come first: they can be downloaded at any time, light or no light.
     if ($items.Count) {
         $groups = @($items | Group-Object Show)
+        $episodeWord = if ($items.Count -eq 1) { 'episode' } else { 'episodes' }
         $showWord = if ($groups.Count -eq 1) { 'show' } else { 'shows' }
-        $summary = "$($items.Count) $episodeWord across $($groups.Count) $showWord"
+        $summary = @("$($items.Count) $episodeWord across $($groups.Count) $showWord") + $summary
+        $body += '<div class="head"><h2>Episodes</h2></div><div class="shows">'
         foreach ($group in $groups) {
-            $body += "<section><h2>$(& $encode $group.Name)</h2><ul>"
+            $body += "<section class=`"show`"><div class=`"thumb`">$(& $poster (Get-PlaylistProp $group.Group[0] 'Poster' '') $group.Name 'w185')</div><div><h2>$(& $encode $group.Name)</h2>$(& $scores (Get-PlaylistProp $group.Group[0] 'ShowRating') $group.Name)<ul>"
             foreach ($item in $group.Group) {
                 $episode = 'S{0:00}E{1:00}' -f [int]$item.Season, [int]$item.Episode
                 $airDate = if ($item.AirDate) { "<span class=`"date`">aired $(& $encode $item.AirDate)</span>" } else { '' }
                 $url = Get-PlaylistSearchUrl -Template $SearchUrl -Show $item.Show -Season $item.Season -Episode $item.Episode
-                $row = "<b>$episode</b>$airDate"
+                $row = "<b>$episode</b>$airDate$(& $scores (Get-PlaylistProp $item 'Rating') $item.Show)"
                 if ($url -match '^https?://') {
-                    $row = "<a href=`"$(& $encode $url)`" target=`"_blank`" rel=`"noopener noreferrer`" aria-label=`"Search for $(& $encode "$($item.Show) $episode")`">$row<span class=`"go`">Search</span></a>"
+                    $row += & $searchLink $url "$($item.Show) $episode" 'go'
                 }
-                else { $row = "<div>$row</div>" }
-                $body += "<li>$row</li>"
+                $body += "<li><div>$row</div></li>"
             }
-            $body += '</ul></section>'
+            $body += '</ul></div></section>'
+        }
+        $body += '</div>'
+    }
+
+    if ($movieItems.Count) {
+        $size = if ($Round) { [int]$Round.Size } else { 5 }
+        $landed = @(if ($Round) { $Round.Landed | Where-Object { $_ } })
+        $number = if ($Round) { [int]$Round.Number } else { 1 }
+        $open = [math]::Max(1, $size - $landed.Count)
+        # An unreleased movie cannot be downloaded, so it waits outside the current round.
+        $now = @($movieItems | Where-Object { Get-PlaylistProp $_ 'Released' $true } | Select-Object -First $open)
+        $body += "<section class=`"round`" aria-labelledby=`"round`"><div class=`"head`"><h2 id=`"round`">Movies, round $number</h2><p>$($landed.Count) of $size in Plex</p>"
+        $body += "<div class=`"meter`" aria-hidden=`"true`">$(-join @(1..$size | ForEach-Object { if ($_ -le $landed.Count) { '<i class="on"></i>' } else { '<i></i>' } }))</div></div>"
+        # The user starts a round of movies only with enough space free across all drives
+        # together. Episodes have no such rule. A started round is never told to wait.
+        $known = @($Drives | Where-Object { $_ -and $_.Total })
+        if ($known.Count) {
+            $freeGB = [math]::Floor(($known | Measure-Object -Property Free -Sum).Sum / 1GB)
+            $light = if ($freeGB -ge $MovieStartGB) { 'go' } elseif ($landed.Count) { 'busy' } else { 'stop' }
+            $say = @{ go = 'Go: start downloading this round'; busy = 'Round under way: finish it, then free up space'; stop = "Wait: free up $($MovieStartGB - $freeGB) GB first" }[$light]
+            $body += "<div class=`"light`" data-light=`"$light`"><span class=`"lamps`" aria-hidden=`"true`"><i></i><i></i><i></i></span><div><strong>$say</strong><span>$freeGB GB free across all drives. Movies start at $MovieStartGB GB.</span></div></div>"
+        }
+        $body += '<ol class="cards">'
+        foreach ($movie in $landed) {
+            $body += "<li class=`"card landed`"><div class=`"art`">$(& $poster $movie.Poster $movie.Title 'w342')</div><h3>$(& $encode $movie.Title)</h3><p class=`"facts`">In Plex</p></li>"
+        }
+        foreach ($movie in $now) {
+            $fresh = ''
+            if ($movie.Matched) {
+                $age = [int]((Get-Date).Date - [datetime]$movie.ReleaseDate).TotalDays
+                if ($age -lt 45) { $fresh = "<span class=`"fresh`">Out $age days</span>" }
+            }
+            $body += "<li class=`"card`" data-note=`"$(& $encode (Get-PlaylistProp $movie 'Note' ''))`"><div class=`"art`">$(& $poster (Get-PlaylistProp $movie 'Poster' '') $movie.Title 'w342')$fresh</div><h3 class=`"title`">$(& $encode $movie.Title)</h3>$(& $original $movie)<p class=`"facts`">$(& $encode (& $movieFacts $movie))</p>$(& $scores (Get-PlaylistProp $movie 'Rating') $movie.Title)"
+            $body += "<div class=`"acts`">$(& $searchLink (Get-PlaylistSearchUrl -Template $SearchUrl -Show $movie.Query) $movie.Title 'go')</div></li>"
+        }
+        $body += '</ol></section>'
+        $movieWord = if ($movieItems.Count -eq 1) { 'movie' } else { 'movies' }
+        $waiting = if ($Movies.Unreleased) { " ($($Movies.Unreleased) not out yet)" } else { '' }
+        $summary += "$($movieItems.Count) $movieWord$waiting"
+    }
+
+    if ($Movies) {
+        $body += '<section id="edit" data-synced="' + (& $encode $SyncedChange) + '"><div class="head"><h2>Add a movie</h2><p id="told" role="status"></p><form id="adder"><input id="add" placeholder="Title and year" aria-label="Title and year of the movie to add" autocomplete="off"><button class="drop" value="top">Add first</button><button class="drop" value="end">Add last</button></form></div><p id="unsaved" hidden><span></span> <button type="button" class="drop">Choose file</button></p><ul id="pending" class="rows"></ul></section>'
+    }
+
+    if ($movieItems.Count) {
+        $later = @($movieItems | Where-Object { $_ -notin $now })
+        if ($later.Count) {
+            $body += '<section id="later"><div class="head"><h2>Coming rounds</h2><p>In the order of your note</p><input id="find" type="search" placeholder="Find a movie" aria-label="Find a movie"></div>'
+            for ($i = 0; $i -lt $later.Count; $i += $size) {
+                $number++
+                $state = if ($i -eq 0) { ' open' } else { '' }
+                $slice = @($later | Select-Object -Skip $i -First $size)
+                $names = @($slice | ForEach-Object Title) -join ', '
+                $body += "<details$state><summary><strong>Round $number</strong><span class=`"names`">$(& $encode $names)</span></summary><ol class=`"rows`">"
+                foreach ($movie in $slice) {
+                    $link = if (Get-PlaylistProp $movie 'Released' $true) { & $searchLink (Get-PlaylistSearchUrl -Template $SearchUrl -Show $movie.Query) $movie.Title 'go' } else { '<span class="soon">Not out yet</span>' }
+                    $body += "<li data-note=`"$(& $encode (Get-PlaylistProp $movie 'Note' ''))`"><div class=`"thumb`">$(& $poster (Get-PlaylistProp $movie 'Poster' '') $movie.Title 'w92')</div><div class=`"what`"><span class=`"title`">$(& $encode $movie.Title)</span>$(& $original $movie)<span class=`"facts`">$(& $encode (& $movieFacts $movie))</span></div>$(& $scores (Get-PlaylistProp $movie 'Rating') $movie.Title)$link</li>"
+                }
+                $body += '</ol></details>'
+            }
+            $body += '<p id="none" class="date" hidden>No movie in your list matches.</p></section>'
         }
     }
-    else { $summary = 'Nothing to download'; $body += '<p class="empty">Every aired episode is in your library or already watched.</p>' }
-    # The page reloads itself so a tab left open follows the hourly run.
+    $notes = @()
+    if ($MovieNote) { $notes += $MovieNote }
+    if (-not $summary.Count) { $summary = @('Nothing to download'); $body += '<p class="empty">Everything released is in your library or already watched.</p>' }
+
+    $space = ''
+    if (@($Drives | Where-Object { $_ }).Count) {
+        $space = '<ul class="drives" aria-label="Free space">' + (-join @($Drives | Where-Object { $_ -and $_.Total } | ForEach-Object {
+            $used = [int][math]::Round(100 * (1 - $_.Free / $_.Total))
+            $free = if ($_.Free -ge 1TB) { ($_.Free / 1TB).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) + ' TB' } else { '{0:0} GB' -f ($_.Free / 1GB) }
+            "<li><span>$($_.Letter): <strong>$free</strong> free</span><i><u style=`"width:$used%`"></u></i></li>"
+        })) + '</ul>'
+    }
+    $style = @'
+:root { color-scheme: light dark; --bg: #eef1f5; --card: #fff; --line: #d3d9e2; --text: #171b22; --muted: #566072; --accent: #8a5a00; --fill: #e5a00d; --on: #1a1300; --art: #cfd6e0; }
+@media (prefers-color-scheme: dark) { :root { --bg: #11151b; --card: #1a2029; --line: #2d3643; --text: #edf0f5; --muted: #9ba6b7; --accent: #f0b435; --art: #2a3340; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 32px 20px 48px; }
+h1, h2, summary strong { font-family: Bahnschrift, "Segoe UI", system-ui, sans-serif; font-weight: 600; line-height: 1.15; }
+h1 { margin: 0; font-size: 34px; }
+h2 { margin: 0; font-size: 26px; }
+h3 { margin: 10px 0 0; font-size: 16px; line-height: 1.3; }
+ul, ol { list-style: none; margin: 0; padding: 0; }
+header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 16px 32px; }
+header p, .head p, .date, .facts, footer { margin: 0; color: var(--muted); }
+.drives { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 14px; }
+.drives i { display: block; width: 104px; height: 4px; margin-top: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.drives u { display: block; height: 100%; background: var(--muted); }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 40px 0 16px; }
+.meter { display: flex; gap: 4px; margin-left: auto; }
+.meter i { width: 36px; height: 8px; border-radius: 4px; background: var(--line); }
+.meter .on { background: var(--fill); }
+.light { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+.light strong { display: block; font-size: 18px; }
+.light div span { color: var(--muted); font-size: 14px; }
+.lamps { display: flex; gap: 6px; flex: none; padding: 7px; border-radius: 20px; background: #11151b; }
+.lamps i { width: 22px; height: 22px; border-radius: 50%; background: #39424f; }
+[data-light=stop] .lamps i:nth-child(1) { background: #ff5247; box-shadow: 0 0 10px #ff5247; }
+[data-light=busy] .lamps i:nth-child(2) { background: #ffc233; box-shadow: 0 0 10px #ffc233; }
+[data-light=go] .lamps i:nth-child(3) { background: #3ddc7a; box-shadow: 0 0 10px #3ddc7a; }
+.cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px; }
+.card { display: flex; flex-direction: column; min-width: 0; }
+.art { position: relative; aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; background: var(--art); }
+.art img, .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.noposter { display: grid; place-items: center; height: 100%; color: var(--muted); font: 600 32px Bahnschrift, sans-serif; }
+.thumb .noposter { font-size: 16px; }
+.fresh { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 4px; background: #11151b; color: #fff; font-size: 13px; }
+.facts { font-size: 14px; }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 10px; }
+.acts > *, .rows .go { min-height: 36px; padding: 6px 12px; border-radius: 6px; font: inherit; font-size: 14px; text-decoration: none; cursor: pointer; }
+.acts .go { background: var(--fill); color: var(--on); font-weight: 600; }
+.landed .art img { opacity: .45; }
+.landed .art::after { content: "\2713"; position: absolute; inset: 0; margin: auto; width: 56px; height: 56px; border-radius: 50%; background: var(--fill); color: var(--on); font: 700 30px/56px "Segoe UI", sans-serif; text-align: center; }
+.shows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+.show { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 16px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+.show h2 { font-size: 19px; margin-bottom: 4px; }
+.show .thumb { height: 108px; border-radius: 4px; overflow: hidden; background: var(--art); }
+.show li > * { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 6px 0; color: inherit; text-decoration: none; }
+.show .go { margin-left: auto; color: var(--accent); text-decoration: underline; }
+#unsaved { position: fixed; z-index: 1; left: 50%; bottom: 16px; width: min(1080px, 100% - 40px); margin: 0; transform: translateX(-50%); background: var(--card); display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border: 1px solid var(--fill); border-radius: 8px; overflow-wrap: anywhere; }
+#unsaved .drop { flex: none; }
+#adder { display: flex; gap: 8px; margin-left: auto; }
+#find { margin-left: auto; }
+#find, #add { width: 240px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; }
+details { border-top: 1px solid var(--line); }
+summary { display: flex; gap: 16px; align-items: baseline; padding: 14px 4px; cursor: pointer; }
+summary strong { flex: none; min-width: 88px; font-size: 18px; }
+summary:hover strong { color: var(--accent); }
+.names { min-width: 0; overflow: hidden; color: var(--muted); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+details[open] .names { visibility: hidden; }
+.rows { padding-bottom: 12px; }
+.rows li { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto auto auto; gap: 14px; align-items: center; padding: 6px 4px; }
+.rows li > .go, .rows li > .soon { grid-column: 4; }
+.rows li > .drop { grid-column: 5; }
+.rows .thumb { height: 60px; border-radius: 4px; overflow: hidden; background: var(--art); }
+.what > span { display: block; }
+.original { display: block; font-size: 14px; }
+.scores { display: inline-flex; gap: 12px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.card .scores { margin-top: 6px; }
+.scores i { margin-right: 5px; padding: 1px 5px; border-radius: 3px; font-size: 11px; font-style: normal; font-weight: 700; }
+.imdb { background: #f5c518; color: #000; }
+.scores a, .scores span { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
+.scores a:hover { text-decoration: underline; }
+.scores img { width: 18px; height: 18px; margin-right: 4px; }
+.what .title { font-weight: 600; }
+.rows .go { color: var(--accent); border: 1px solid var(--line); }
+.soon { color: var(--muted); font-size: 14px; }
+.rows .go:hover { border-color: var(--fill); }
+button { border: 1px solid var(--line); background: none; color: inherit; }
+.drop { min-height: 36px; padding: 6px 12px; border-radius: 6px; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+.drop:hover { border-color: var(--fill); color: var(--text); }
+button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden], .gone { display: none !important; }
+.empty { margin-top: 40px; font-size: 18px; }
+footer { margin-top: 40px; font-size: 14px; }
+footer p { margin: 0 0 4px; }
+@media (max-width: 860px) { .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); } #find { margin-left: 0; width: 100%; } }
+'@
+    $code = @'
+(() => {
+  // Without a connection a poster falls back to the first letter of its title.
+  for (const image of document.images) {
+    const swap = () => {
+      const box = image.closest('.card, .show, .rows li'), letter = document.createElement('span');
+      letter.className = 'noposter';
+      letter.textContent = (box.querySelector('h3, h2, .title').textContent || '?')[0];
+      image.replaceWith(letter);
+    };
+    image.onerror = swap;
+    if (image.complete && image.currentSrc && !image.naturalWidth) swap();
+  }
+  const find = document.getElementById('find');
+  if (find) {
+    const plain = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+    const groups = [...document.querySelectorAll('#later details')], opened = groups.map(g => g.open);
+    find.oninput = () => {
+      const words = plain(find.value.trim());
+      let hits = 0;
+      groups.forEach((group, i) => {
+        let any = false;
+        for (const row of group.querySelectorAll('li')) {
+          row.hidden = !!words && !plain(row.querySelector('.what').textContent + ' ' + row.dataset.note).includes(words);
+          if (!row.hidden) { any = true; hits++; }
+        }
+        group.hidden = !any;
+        group.open = words ? any : opened[i];
+      });
+      document.getElementById('none').hidden = hits > 0;
+    };
+  }
+  const add = document.getElementById('add');
+  // Follow the hourly run, but never reload while a search is typed.
+  setInterval(() => { if (!(find && find.value) && !(add && add.value)) location.reload(); }, 300000);
+
+  // A page cannot write to Keep, so changes wait in playlist-data/page-changes.json until
+  // keep_sync.py applies them on the next hourly run. The browser needs that file chosen once.
+  if (!add) return;
+  const edit = document.getElementById('edit'), told = document.getElementById('told'), pending = document.getElementById('pending');
+  const films = [...document.querySelectorAll('[data-note]')].filter(f => f.dataset.note);
+  const read = () => { try { return JSON.parse(localStorage.getItem('plex-balancer-changes')) || []; } catch { return []; } };
+  const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text });
+  const store = work => new Promise((done, failed) => {
+    const open = indexedDB.open('plex-balancer', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('files');
+    open.onerror = () => failed(open.error);
+    open.onsuccess = () => {
+      const asked = work(open.result.transaction('files', 'readwrite').objectStore('files'));
+      asked.onsuccess = () => done(asked.result);
+      asked.onerror = () => failed(asked.error);
+    };
+  });
+  const path = decodeURIComponent(location.pathname).replace(/^\//, '').replace(/[^/]*$/, 'playlist-data/page-changes.json').replaceAll('/', '\\');
+  const mine = async file => { try { return JSON.parse(await (await file.getFile()).text()).app === 'plex-balancer'; } catch { return false; } };
+  let file, queue = Promise.resolve();
+  const unsaved = document.getElementById('unsaved'), why = unsaved.querySelector('span'), saveNow = unsaved.querySelector('button');
+  const save = async () => {
+    try {
+      if (!file || await file.requestPermission({ mode: 'readwrite' }) !== 'granted') throw 0;
+      const out = await file.createWritable();
+      await out.write(JSON.stringify({ app: 'plex-balancer', changes: read() }, null, 2) + '\n');
+      await out.close();
+      unsaved.hidden = true;
+    }
+    catch {
+      why.textContent = !window.showOpenFilePicker ? 'Not saved: this needs Chrome or Edge.'
+        : file ? 'Not saved: the browser needs your permission to write page-changes.json.'
+        : 'Not saved yet. Choose this file once, so the page can write to it: ' + path;
+      saveNow.hidden = !window.showOpenFilePicker;
+      saveNow.textContent = file ? 'Save' : 'Choose file';
+      unsaved.hidden = false;
+    }
+  };
+  saveNow.onclick = async () => {
+    if (!file) {
+      try {
+        const [chosen] = await showOpenFilePicker({ id: 'changes', types: [{ description: 'page-changes.json', accept: { 'application/json': ['.json'] } }] });
+        if (!await mine(chosen)) { why.textContent = 'That is another file. Choose ' + path; return; }
+        file = chosen;
+        await store(files => files.put(file, 'changes')).catch(() => {});
+      }
+      catch { return; }
+    }
+    await save();
+  };
+  const change = list => {
+    localStorage.setItem('plex-balancer-changes', JSON.stringify(list));
+    show();
+    queue = queue.then(save);
+  };
+  const button = (label, name, action) => {
+    const node = make('button', 'drop', label);
+    node.type = 'button';
+    node.setAttribute('aria-label', label + ': ' + name);
+    node.onclick = action;
+    return node;
+  };
+  const show = () => {
+    const list = read(), gone = new Set(list.filter(c => c.action === 'remove').map(c => c.text));
+    for (const film of films) film.classList.toggle('gone', gone.has(film.dataset.note));
+    pending.replaceChildren(...list.map(c => {
+      const row = make('li', '', ''), what = make('div', 'what', '');
+      what.append(make('span', 'title', c.text), make('span', 'facts', (c.action === 'remove' ? 'Remove' : c.place === 'top' ? 'Add first' : 'Add last') + ', on the next hourly sync'));
+      row.append(make('span', '', ''), what, button('Undo', c.text, () => change(read().filter(o => o.at !== c.at))));
+      return row;
+    }));
+  };
+  const put = c => change([...read(), { at: new Date().toISOString(), ...c }]);
+  for (const film of films) {
+    (film.querySelector('.acts') || film).append(button('Remove', film.querySelector('.title').textContent, () => put({ action: 'remove', text: film.dataset.note })));
+  }
+  document.getElementById('adder').onsubmit = event => {
+    event.preventDefault();
+    const text = add.value.trim().replace(/\s+/g, ' '), same = s => s.toLowerCase() === text.toLowerCase();
+    if (!text) return;
+    const listed = films.some(f => !f.classList.contains('gone') && (same(f.dataset.note) || same(f.querySelector('.title').textContent)));
+    told.textContent = listed || read().some(c => c.action === 'add' && same(c.text)) ? 'Already on your list.' : '';
+    if (told.textContent) return;
+    put({ action: 'add', text, place: event.submitter && event.submitter.value === 'top' ? 'top' : 'end' });
+    add.value = '';
+  };
+  // The sync applied everything up to this moment, and this page was built after it.
+  localStorage.setItem('plex-balancer-changes', JSON.stringify(read().filter(c => c.at > edit.dataset.synced)));
+  show();
+  // Changes that never reached the file are offered again.
+  store(files => files.get('changes')).catch(() => {}).then(async found => {
+    file = found;
+    if (!read().length) return;
+    let saved = '';
+    try { saved = JSON.stringify(JSON.parse(await (await file.getFile()).text()).changes); } catch { }
+    if (saved !== JSON.stringify(read())) await save();
+  });
+})();
+'@
     $text = @"
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="300">
-<title>Missing episodes ($($items.Count))</title>
+<title>To download ($($items.Count + $movieItems.Count))</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2032%2032%22%3E%3Cpath%20d=%22M10%202l6%206%206-6%22%20fill=%22none%22%20stroke=%22%230b5cad%22%20stroke-width=%223%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3Crect%20x=%221%22%20y=%228%22%20width=%2230%22%20height=%2222%22%20rx=%225%22%20fill=%22%230b5cad%22/%3E%3Cpath%20d=%22M16%2012v12M10.5%2018.5l5.5%205.5%205.5-5.5%22%20fill=%22none%22%20stroke=%22%23fff%22%20stroke-width=%223.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E">
 <style>
-:root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --line: #dde1e7; --text: #1b1f26; --muted: #5a6473; --link: #0b5cad; }
-@media (prefers-color-scheme: dark) { :root { --bg: #14171c; --card: #1d2128; --line: #323844; --text: #e8ebf0; --muted: #a0a9b8; --link: #7db7f5; } }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
-main { max-width: 680px; margin: 0 auto; padding: 32px 16px; }
-h1 { margin: 0; font-size: 26px; }
-h2 { margin: 28px 0 8px; font-size: 18px; }
-header p, footer { color: var(--muted); }
-header p { margin: 4px 0 0; }
-ul { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-li + li { border-top: 1px solid var(--line); }
-li > * { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; padding: 12px 16px; color: inherit; text-decoration: none; }
-li a:hover, li a:focus-visible { background: var(--bg); }
-li a:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
-.date { color: var(--muted); }
-.go { margin-left: auto; color: var(--link); text-decoration: underline; }
-.empty { margin-top: 28px; }
-footer { margin-top: 32px; font-size: 14px; }
+$style
 </style>
 </head>
 <body>
 <main>
-<header><h1>Missing episodes</h1><p>$summary. Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).</p></header>
+<header><div><h1>To download</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).</p></div>$space</header>
 $($body -join "`n")
-<footer>Updated by playlist-manager.ps1 on every run. Watched episodes are excluded. History: LIBRARY-MISSING-DETAILS.md.</footer>
+<footer>$(-join @($notes | ForEach-Object { "<p>$(& $encode $_)</p>" }))<p>Updated by playlist-manager.ps1 on every run. Watched episodes are excluded. So are watched movies. History: LIBRARY-MISSING-DETAILS.md. Posters and film data from TMDb, scores from OMDb and Plex.</p></footer>
 </main>
+<script>
+$code
+</script>
 </body>
 </html>
 

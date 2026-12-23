@@ -554,8 +554,10 @@ try {
             }
             if ($st.Known -and $toDownload.Count) {
                 $names = @($toDownload | ForEach-Object { 'S{0:00}E{1:00}' -f $_.Season, $_.Episode }) -join ', '
+                $showPoster = ''
+                try { $showPoster = [string](Get-PlaylistProp (Get-PlaylistMetadata "tv/$(Get-PlaylistProviderId $show 'tmdb')") 'poster_path' '') } catch { }
                 foreach ($missingEpisode in $toDownload) {
-                    $downloadItems += [pscustomobject]@{ Show = $show.Title; Season = $missingEpisode.Season; Episode = $missingEpisode.Episode; AirDate = $missingEpisode.AirDate }
+                    $downloadItems += [pscustomobject]@{ Show = $show.Title; Season = $missingEpisode.Season; Episode = $missingEpisode.Episode; AirDate = $missingEpisode.AirDate; Poster = $showPoster; ShowImdbId = (Get-PlaylistProviderId $show 'imdb') }
                 }
                 Add-PlaylistAlert ('tv-missing-' + $show.Identity) ("$($show.Title): aired/released episodes absent locally: $names. Air dates do not guarantee download availability.")
             }
@@ -633,8 +635,42 @@ try {
     if (-not $RecoverOnly) {
         $downloadSetting = [string](Get-PlaylistProp $script:PlaylistCfg 'downloadListPath' 'LIBRARY-MISSING.html')
         $downloadPath = if ([IO.Path]::IsPathRooted($downloadSetting)) { $downloadSetting } else { Join-Path $PSScriptRoot $downloadSetting }
+        # The movie list is a convenience: a failure here must not stop the playlist run.
+        $wantedMovies = $null; $movieRound = $null; $driveSpace = @()
+        try { $driveSpace = @(Get-PlaylistDriveSpace (Join-Path $PSScriptRoot 'config.json')) } catch { }
+        try {
+            $watchedMovieIds = @($watchedSources | Where-Object { (Get-PlaylistProp $_ 'Type' '') -eq 'movie' } | ForEach-Object Ids | Where-Object { $_ -like 'tmdb://*' } | Select-Object -Unique)
+            $wantedMovies = Get-PlaylistWantedMovies -ListPath (Join-Path $script:PlaylistData 'filmes.txt') -MatchPath (Join-Path $script:PlaylistData 'filmes-tmdb.json') `
+                -Library $library -WatchedIds $watchedMovieIds -MovedFiles (Get-PlaylistMovedFiles (Join-Path $PSScriptRoot 'logs'))
+            $movieRound = Update-PlaylistMovieRound -Movies $wantedMovies -StatePath (Join-Path $script:PlaylistData 'movie-round.json') -Library $library -WatchedIds $watchedMovieIds
+            if ($wantedMovies.Failed) { Write-Warning "TMDb could not be reached for $($wantedMovies.Failed) wanted movie(s); retrying next run." }
+        }
+        catch { Write-Warning "Wanted movies were not checked: $($_.Exception.Message)" }
+        try {
+            $ratedMovies = @(if ($wantedMovies) { $wantedMovies.Missing })
+            $ratingFailure = Add-PlaylistRatings -Movies $ratedMovies -Episodes $downloadItems -CachePath (Join-Path $script:PlaylistData 'ratings.json') -ApiKey ([string](Get-PlaylistProp $script:PlaylistCfg 'omdbApiKey' ''))
+            if ($ratingFailure) { Write-Warning $ratingFailure }
+        }
+        catch { Write-Warning 'IMDb and Rotten Tomatoes scores were not updated.' }
+        # Say so on the page when the Keep sync stops working, or it would go unnoticed.
+        $movieNote = ''; $syncedChange = ''
+        try {
+            $keepStatusPath = Join-Path $script:PlaylistData 'keep-sync.json'
+            if (Test-Path -LiteralPath $keepStatusPath) {
+                $keepStatus = [IO.File]::ReadAllText($keepStatusPath) | ConvertFrom-Json
+                $syncedChange = [string](Get-PlaylistProp $keepStatus 'SyncedChange' '')
+                $lastSync = ([string](Get-PlaylistProp $keepStatus 'LastSuccess' 'never')) -replace 'T(\d\d:\d\d).*', ' $1'
+                $movieNote = "Synced with Google Keep: $lastSync."
+                if (Get-PlaylistProp $keepStatus 'Error' '') { $movieNote = "Google Keep sync is failing. Last success: $lastSync. Reason: $($keepStatus.Error)" }
+            }
+        }
+        catch { }
+        # The page's Remove and Add buttons write here, and keep_sync.py applies it.
+        $changesPath = Join-Path $script:PlaylistData 'page-changes.json'
+        if (-not (Test-Path -LiteralPath $changesPath)) { [IO.File]::WriteAllText($changesPath, "{`"app`": `"plex-balancer`", `"changes`": []}`n") }
         Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems `
-            -SearchUrl ([string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' ''))
+            -SearchUrl ([string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' '')) -Movies $wantedMovies -MovieNote $movieNote -Round $movieRound -Drives $driveSpace `
+            -MovieStartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)) -SyncedChange $syncedChange
     }
 
     if ($RecoverOnly -and -not $state) { throw 'Recovery requires an initialized intended queue. Run a preview/initial apply first.' }

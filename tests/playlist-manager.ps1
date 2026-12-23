@@ -771,6 +771,133 @@ try {
 }
 finally { if (Test-Path -LiteralPath $downloadTmp) { Remove-Item -LiteralPath $downloadTmp -Force } }
 
+# --- Wanted movies (playlist-data/filmes.txt) ---
+$parsedLine = ConvertFrom-PlaylistWantedLine 'First Name / Second Name (2023)'
+Assert-Equal 'wanted line reads alternative names and the year' "$($parsedLine.Names -join '|')|$($parsedLine.Year)" 'First Name|Second Name|2023'
+Assert-Equal 'a title that is only a year stays a title' (ConvertFrom-PlaylistWantedLine '1917').Names[0] '1917'
+$wantedTmp = Join-Path ([IO.Path]::GetTempPath()) ('wanted-movies-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($wantedTmp)
+& {
+    # Child scope: the fake TMDb answers only these checks.
+    function Get-PlaylistMetadata {
+        param([string]$Path)
+        if ($Path -like 'search/*') {
+            $all = @(
+                [pscustomobject]@{ id=1; title='Remake'; original_title='Remake'; release_date='1990-01-01' }
+                [pscustomobject]@{ id=2; title='Remake'; original_title='Remake'; release_date='2020-05-05' }
+                [pscustomobject]@{ id=3; title='Owned'; original_title='Owned'; release_date='2001-01-01' }
+                [pscustomobject]@{ id=4; title='Seen'; original_title='Seen'; release_date='2002-01-01' }
+                [pscustomobject]@{ id=5; title='Future'; original_title='Future'; release_date='2999-01-01' }
+                [pscustomobject]@{ id=6; title='Just Moved'; original_title='Just Moved'; release_date='2003-01-01' }
+            )
+            $query = [uri]::UnescapeDataString([regex]::Match($Path, 'query=([^&]+)').Groups[1].Value)
+            return [pscustomobject]@{ results = @($all | Where-Object { $_.title -ieq $query }) }
+        }
+        $dates = @{ '1'='1990-01-01'; '2'='2020-05-05'; '3'='2001-01-01'; '4'='2002-01-01'; '5'='2999-01-01'; '6'='2003-01-01' }
+        $names = @{ '1'='Remake'; '2'='Remake'; '3'='Owned'; '4'='Seen'; '5'='Future'; '6'='Just Moved' }
+        $id = $Path -replace '^movie/', ''
+        return [pscustomobject]@{ title=$names[$id]; release_date=$dates[$id] }
+    }
+    $listPath = Join-Path $wantedTmp 'filmes.txt'; $matchPath = Join-Path $wantedTmp 'filmes-tmdb.json'
+    [IO.File]::WriteAllLines($listPath, [string[]]@('Remake 2020', 'remake (2020)', 'Remake', 'Owned', 'Seen', 'Future', 'Just Moved', ''))
+    $owned = @(
+        [pscustomobject]@{ Type='movie'; Ids=@('tmdb://3'); Watched=$false; Paths=@('F:\Movies\Owned.mkv') }
+        [pscustomobject]@{ Type='movie'; Ids=@('tmdb://6'); Watched=$false; Paths=@('F:\Movies\Just.Moved.mkv') }
+        [pscustomobject]@{ Type='episode'; Ids=@('tmdb://2'); Watched=$true; Paths=@() }
+    )
+    $first = Get-PlaylistWantedMovies -ListPath $listPath -MatchPath $matchPath -Library $owned -WatchedIds @('tmdb://4')
+    Assert-Equal 'wanted movies list every film that is not owned or watched, once each' (@($first.Missing | ForEach-Object Query) -join '|') 'Remake 2020|Remake|Future 2999'
+    Assert-Equal 'a title shared by two films is left unmatched, not guessed' (@($first.Missing | Where-Object { -not $_.Matched }).Count) 1
+    Assert-Equal 'an unreleased wanted movie stays listed and is marked' (@($first.Missing | Where-Object { $_.Matched -and -not $_.Released } | ForEach-Object Title) -join '|') 'Future'
+    $second = Get-PlaylistWantedMovies -ListPath $listPath -MatchPath $matchPath
+    Assert-Equal 'a watched film stays off the list and a lost unwatched one returns' (@($second.Missing | ForEach-Object Title) -join '|') 'Remake|Remake|Owned|Future|Just Moved'
+    $third = Get-PlaylistWantedMovies -ListPath $listPath -MatchPath $matchPath -MovedFiles @{ 'Just.Moved.mkv' = 'D:\Movies\Just.Moved.mkv' }
+    Assert-False 'a film the balancer just moved is not listed as missing' ('Just Moved' -in @($third.Missing | ForEach-Object Title))
+    $pagePath = Join-Path $wantedTmp 'page.html'
+    Write-PlaylistDownloadList -Path $pagePath -Movies $first -SearchUrl 'https://example.com/?q={query}'
+    $page = [IO.File]::ReadAllText($pagePath)
+    Assert-True 'download page links movies by title and year' ($page.Contains('id="round">Movies, round 1</h2>') -and $page.Contains('https://example.com/?q=remake%202020"') -and $page.Contains('not matched on TMDb'))
+    $names = @('Zulu', 'Mike', 'Alpha', 'Yankee', 'Bravo', 'X-ray', 'Charlie')
+    $mk = { param($List) [pscustomobject]@{ Unreleased=0; Missing=@($List | ForEach-Object { [pscustomobject]@{ Title=$_; ReleaseDate='2001-01-01'; Query=$_; Matched=($_ -ne 'Mike'); Id="tmdb://$_"; Poster='/ok.jpg' } }) } }
+    $own = { param($List) @($List | ForEach-Object { [pscustomobject]@{ Type='movie'; Ids=@("tmdb://$_") } }) }
+    $roundPath = Join-Path $wantedTmp 'round.json'
+    $round = Update-PlaylistMovieRound -Movies (& $mk $names) -StatePath $roundPath
+    Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk $names) -Round $round
+    $page = [IO.File]::ReadAllText($pagePath)
+    Assert-Equal 'download page keeps movies in the order of the note' (@([regex]::Matches($page, 'class="title">(.*?)<') | ForEach-Object { $_.Groups[1].Value }) -join '|') ($names -join '|')
+    Assert-True 'the first five are the current round, the rest come later' ($page.IndexOf('Bravo</h3>') -gt 0 -and $page.IndexOf('Round 2') -lt $page.IndexOf('>X-ray</span>'))
+    $round = Update-PlaylistMovieRound -Movies (& $mk @('Zulu', 'Alpha', 'Yankee', 'Bravo', 'X-ray')) -StatePath $roundPath -Library (& $own @('Mike', 'Charlie'))
+    Assert-Equal 'any wanted movie that reaches Plex fills a slot of the round' "$($round.Number):$(@($round.Landed.Title | Sort-Object) -join '|')" '1:Charlie|Mike'
+    $round = Update-PlaylistMovieRound -Movies (& $mk @('Alpha', 'Bravo', 'X-ray')) -StatePath $roundPath -Library (& $own @('Mike', 'Charlie', 'Zulu'))
+    Assert-Equal 'a movie only removed from the note does not count as downloaded' $round.Landed.Count 3
+    $round = Update-PlaylistMovieRound -Movies (& $mk @()) -StatePath $roundPath -Library (& $own @('Alpha', 'Bravo', 'X-ray'))
+    Assert-Equal 'five downloads finish the round and the extra one starts the next' "$($round.Number):$($round.Landed.Count)" '2:1'
+    $soon = & $mk $names; $soon.Missing[0] | Add-Member Released $false; $soon.Missing[0].ReleaseDate = '2999-01-01'
+    Write-PlaylistDownloadList -Path $pagePath -Movies $soon -SearchUrl 'https://example.com/?q={query}'
+    $page = [IO.File]::ReadAllText($pagePath)
+    Assert-True 'an unreleased movie waits outside the current round, dated and without a search' ($page.IndexOf('X-ray</h3>') -gt 0 -and $page -match '>Zulu</span><span class="facts">out 2999-01-01</span></div><span class="soon">')
+    Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu')) -Drives @([pscustomobject]@{ Letter='K'; Free=50GB; Total=2TB })
+    Assert-True 'the page shows free space on each drive' ([IO.File]::ReadAllText($pagePath) -match '<li><span>K: <strong>50 GB</strong> free')
+    $lightOf = {
+        param([double[]]$FreeGB, $LightRound)
+        Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu')) -Round $LightRound -Drives @($FreeGB | ForEach-Object { [pscustomobject]@{ Letter='K'; Free=$_ * 1GB; Total=2TB } })
+        [regex]::Match([IO.File]::ReadAllText($pagePath), 'class="light" data-light="(\w+)"').Groups[1].Value
+    }
+    Assert-Equal 'the light is green when all drives together reach 250 GB' (& $lightOf @(100, 150) $null) 'go'
+    Assert-Equal 'the light is red below 250 GB' (& $lightOf @(100, 149) $null) 'stop'
+    Assert-True 'a red light says how much space is missing' ([IO.File]::ReadAllText($pagePath).Contains('free up 1 GB first'))
+    Assert-Equal 'a started round is amber, not red' (& $lightOf @(100) ([pscustomobject]@{ Number=1; Size=5; Landed=@([pscustomobject]@{ Id='x'; Title='X'; Poster='' }) })) 'busy'
+    Write-PlaylistDownloadList -Path $pagePath -DownloadItems @([pscustomobject]@{ Show='S'; Season=1; Episode=1; AirDate='' }) -Drives @([pscustomobject]@{ Letter='K'; Free=1GB; Total=2TB })
+    Assert-False 'episodes alone show no light' ([IO.File]::ReadAllText($pagePath).Contains('class="light"'))
+    Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu')) -DownloadItems @([pscustomobject]@{ Show='Some Show'; Season=1; Episode=1; AirDate='' }) -Drives @([pscustomobject]@{ Letter='K'; Free=1GB; Total=2TB })
+    $page = [IO.File]::ReadAllText($pagePath)
+    Assert-True 'episodes come before the movie round and its light' ($page.IndexOf('Some Show</h2>') -gt 0 -and $page.IndexOf('Some Show</h2>') -lt $page.IndexOf('class="light"'))
+    Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu', 'Mike')) -SyncedChange '2026-01-01T10:00:00.000Z'
+    Assert-True 'the page knows which of its changes were synced' ([IO.File]::ReadAllText($pagePath).Contains('data-synced="2026-01-01T10:00:00.000Z"'))
+    $script:omdbCalls = @()
+    function Invoke-PlaylistOmdb {
+        param([string]$Query, [string]$ApiKey)
+        $script:omdbCalls += $Query
+        if ($Query -match 'tt9') { throw 'OMDb request failed' }
+        if ($Query -match 'Episode') { return [pscustomobject]@{ imdbRating='8.1'; imdbID='tt22'; Ratings=@() } }
+        return [pscustomobject]@{ imdbRating='7.4'; tomatoURL=$(if ($Query -match 'tt1&') { 'https://www.rottentomatoes.com/m/zulu/' } else { 'http://www.rottentomatoes.com/m/old/' }); Ratings=@([pscustomobject]@{ Source='Rotten Tomatoes'; Value='91%' }) }
+    }
+    function Invoke-PlaylistPlexScores {
+        param([string]$ImdbId, [switch]$Show)
+        if ($Show) { return [xml]'<MediaContainer><Directory guid="plex://show/1" rating="7.9" ratingImage="imdb://image.rating" audienceRating="8.8" audienceRatingImage="rottentomatoes://image.rating.upright"/></MediaContainer>' }
+        return [xml]'<MediaContainer><Video guid="plex://movie/1" rating="5.9" ratingImage="rottentomatoes://image.rating.rotten" audienceRating="8.2" audienceRatingImage="rottentomatoes://image.rating.upright"/></MediaContainer>'
+    }
+    $rated = & $mk @('Zulu', 'Mike'); $rated.Missing[0] | Add-Member ImdbId 'tt1'
+    $ratedEpisode = [pscustomobject]@{ Show='Some Show'; Season=1; Episode=2; AirDate='2001-01-01'; ShowImdbId='tt2' }
+    $ratingPath = Join-Path $wantedTmp 'ratings.json'
+    [void](Add-PlaylistRatings -Movies $rated.Missing -Episodes @($ratedEpisode) -CachePath $ratingPath -ApiKey 'k')
+    Write-PlaylistDownloadList -Path $pagePath -Movies $rated -DownloadItems @($ratedEpisode)
+    $page = [IO.File]::ReadAllText($pagePath)
+    Assert-True 'movies show IMDb, critics and public scores' ($page -match 'Zulu</h3>.*?IMDb</i>7\.4<.*?critics-rotten\.svg" alt="critics">59%<.*?audience-fresh\.svg" alt="public">82%<')
+    Assert-True 'a score Plex took from another site is not shown as Rotten Tomatoes' ($page -match 'Some Show</h2>.*?critics-fresh\.svg" alt="critics">91%<.*?audience-fresh\.svg" alt="public">88%<')
+    Assert-True 'episodes show their own score next to the show score' ($page -match 'Some Show</h2><span class="scores">.*?7\.4' -and $page -match 'S01E02</b>.*?IMDb</i>8\.1<')
+    Assert-True 'scores link to the exact IMDb and Rotten Tomatoes pages' ($page -match 'Zulu</h3>.*?imdb\.com/title/tt1/".*?href="https://www\.rottentomatoes\.com/m/zulu/"' -and $page -match 'S01E02</b>.*?imdb\.com/title/tt22/"')
+    Assert-True 'an outdated Rotten Tomatoes address becomes a search' ($page.Contains('rottentomatoes.com/search?search=Some%20Show') -and -not $page.Contains('/m/old/'))
+    $callsBefore = $script:omdbCalls.Count
+    [void](Add-PlaylistRatings -Movies $rated.Missing -Episodes @($ratedEpisode) -CachePath $ratingPath -ApiKey 'k')
+    Assert-Equal 'saved scores are not asked for again' $script:omdbCalls.Count $callsBefore
+    $old = [IO.File]::ReadAllText($ratingPath) | ConvertFrom-Json; $old.tt1.PSObject.Properties.Remove('RottenUrl')
+    Write-PlaylistJson -Path $ratingPath -Value $old
+    [void](Add-PlaylistRatings -Movies $rated.Missing -CachePath $ratingPath -ApiKey 'k')
+    Assert-Equal 'scores saved without links are asked for once more' $script:omdbCalls.Count ($callsBefore + 1)
+    $callsBefore = $script:omdbCalls.Count
+    $broken = & $mk @('A', 'B'); $broken.Missing[0] | Add-Member ImdbId 'tt91'; $broken.Missing[1] | Add-Member ImdbId 'tt92'
+    $failure = Add-PlaylistRatings -Movies $broken.Missing -CachePath $ratingPath -ApiKey 'k'
+    Assert-True 'one failed score request stops the rest of the run' ($failure -match 'OMDb' -and $script:omdbCalls.Count -eq $callsBefore + 1)
+    Assert-Equal 'a failure keeps the saved scores' @(([IO.File]::ReadAllText($ratingPath) | ConvertFrom-Json).PSObject.Properties).Count 3
+    $foreign = & $mk @('Pulse', 'Zulu'); $foreign.Missing[0] | Add-Member Original 'Kairo <1>'
+    Write-PlaylistDownloadList -Path $pagePath -Movies $foreign
+    $page = [IO.File]::ReadAllText($pagePath)
+    Assert-True 'a foreign film shows its English and original names' ($page -match 'Pulse</h3><span class="original" dir="auto">Kairo &lt;1&gt;</span>' -and $page -match 'Zulu</h3><p')
+    Assert-Equal 'no movie list means no movies' @((Get-PlaylistWantedMovies -ListPath (Join-Path $wantedTmp 'absent.txt') -MatchPath $matchPath).Missing).Count 0
+}
+Remove-Item -LiteralPath $wantedTmp -Recurse -Force
+
 $lostTmp = Join-Path ([IO.Path]::GetTempPath()) ('destroyed-media-test-' + [guid]::NewGuid().ToString('N'))
 try {
     $logDir = Join-Path $lostTmp 'logs'

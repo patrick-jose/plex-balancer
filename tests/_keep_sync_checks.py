@@ -1,0 +1,71 @@
+# Uses gkeepapi's real note objects offline; only the connection to Google is faked.
+import contextlib, io, json, os, sys, tempfile
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import gkeepapi, keep_sync
+
+result = {}
+with tempfile.TemporaryDirectory() as data:
+    def path(name): return os.path.join(data, name)
+    def lines(): return open(path('filmes.txt'), encoding='utf-8').read().splitlines()
+    keep = gkeepapi.Keep()
+    syncs = []
+    keep.sync = lambda *a: syncs.append(1)
+    hope = '\ud638\ud504 2026'
+    texts = ['Zulu 1964', hope, 'In Plex 2020', 'Alpha', 'Seen 2001', 'Hope / Hopeu 2026', 'alpha', 'Unmatched', 'zulu', 'Last One']
+    note = keep.createList('Filmes', [(t, False) for t in texts] + [('Old one', True)])
+    keep.createList('Outra', [('Alpha', False)])
+    json.dump([
+        dict(Text='In Plex 2020', TmdbId='1', File='a.mkv', Watched=False),
+        dict(Text='Seen 2001', TmdbId='2', File='', Watched=True),
+        dict(Text=hope, TmdbId='3', File='', Watched=False),
+        dict(Text='Hope / Hopeu 2026', TmdbId='3', File='', Watched=False),
+        dict(Text='Unmatched', TmdbId='', File='', Watched=False)], open(path('filmes-tmdb.json'), 'w', encoding='utf-8-sig'))
+    def run(*extra):
+        out = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
+        with contextlib.redirect_stdout(out):
+            code = keep_sync.main(['--data', data, *extra], lambda: keep)
+        out.flush()
+        return code, out.buffer.getvalue().decode('utf-8')
+    code, out = run('--preview')
+    result['preview'] = code == 0 and '2 ticked as in Plex, 3 ticked as repeated' in out and not syncs and len(note.checked) == 1 and not os.path.exists(path('filmes.txt'))
+    code, out = run()
+    result['order'] = code == 0 and lines() == ['Zulu 1964', hope, 'Alpha', 'Unmatched', 'Last One']
+    result['ticks'] = sorted(i.text for i in note.checked) == sorted(['In Plex 2020', 'Seen 2001', 'Hope / Hopeu 2026', 'alpha', 'zulu', 'Old one']) and len(syncs) == 1
+    result['nothing_else'] = len(note.items) == 11
+    result['interval'] = run() == (0, '')
+    note.add('New at the end', False, gkeepapi.node.NewListItemPlacementValue.Bottom)
+    run('--force')
+    result['added'] = lines()[-1] == 'New at the end'
+    def save(*changes):
+        with open(path('page-changes.json'), 'w', encoding='utf-8') as f: json.dump(dict(app='plex-balancer', changes=list(changes)), f)
+    def waiting(): return json.load(open(path('page-changes.json'), encoding='utf-8'))['changes']
+    remove = dict(at='2026-01-01T10:00:00.000Z', action='remove', text=hope)
+    top = dict(at='2026-01-01T10:00:01.000Z', action='add', text='First Film 2020', place='top')
+    end = dict(at='2026-01-01T10:00:02.000Z', action='add', text='Last Film 2021', place='end')
+    save(remove, top, end)
+    old = lines()
+    code, out = run('--preview')
+    texts = [keep_sync.clean(i.text) for i in note.unchecked]
+    result['page'] = code == 0 and 'removed on the page: ' + hope in out and lines() == old and len(waiting()) == 3
+    note.unchecked[0].delete(); note.unchecked[-1].delete(); note.add(hope, False, gkeepapi.node.NewListItemPlacementValue.Bottom)
+    code, out = run()
+    result['page_applied'] = code == 0 and lines() == ['First Film 2020'] + [t for t in old if t != hope] + ['Last Film 2021']
+    result['page_no_history'] = waiting() == [] and sorted(json.load(open(path('keep-sync.json')))) == ['Error', 'LastAttempt', 'LastSuccess', 'SyncedChange']
+    note.add(hope, False, gkeepapi.node.NewListItemPlacementValue.Bottom)
+    save(remove, top, end)
+    run('--force')
+    result['page_once'] = lines()[-1] == hope and lines().count('First Film 2020') == 1
+    open(path('page-changes.json'), 'w').write('{broken')
+    code, out = run()
+    result['page_damaged'] = code == 1 and lines()[-1] == hope
+    save()
+    before = lines()
+    for i in note.unchecked[1:]: i.checked = True
+    code, out = run('--force')
+    result['short'] = code == 1 and lines() == before and 'nothing was changed' in out
+    def broken(): raise RuntimeError('offline')
+    with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding='utf-8')):
+        code = keep_sync.main(['--data', data, '--force'], broken)
+    status = json.load(open(path('keep-sync.json')))
+    result['failure'] = code == 1 and lines() == before and 'offline' in status['Error'] and bool(status['LastSuccess'])
+print(json.dumps(result))

@@ -428,7 +428,13 @@ while ($true) {
                 $pc = [System.IO.File]::ReadAllText($playlistConfig) | ConvertFrom-Json
                 if (Get-Prop $pc 'maintenanceEnabled' $false) {
                     $playlistArgs = @('-ConfigPath', $playlistConfig)
-                    if (-not $DryRun) { $playlistArgs += '-Apply' }
+                    if (-not $DryRun) {
+                        $playlistArgs += '-Apply'
+                        # Wanted movies from Google Keep, about once a day. Optional: a
+                        # failure keeps the previous list and never stops the playlist run.
+                        $kr = Invoke-Child -Script (Join-Path $PSScriptRoot 'keep-sync.ps1') -TimeoutSeconds 180
+                        foreach ($line in $kr.Output) { if ($line) { Write-WatchLog ("  keep: $line") } }
+                    }
                     Write-WatchLog 'checking managed playlist, missing media and update notifications'
                     $pr = Invoke-Child -Script (Join-Path $PSScriptRoot 'playlist-manager.ps1') -ScriptArgs $playlistArgs -TimeoutSeconds 900
                     foreach ($line in $pr.Output) { if ($line) { Write-WatchLog ("  playlist: $line") } }

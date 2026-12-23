@@ -393,6 +393,46 @@ that list: a viewed item whose file was later retired is not offered for downloa
 Set `downloadSearchUrl` in the private config to turn each entry into a search link;
 `{query}` becomes the show and episode, such as `timberlake s01e04`. Leave it empty for
 plain text. The page is made to be opened in a browser and reloads itself every five minutes.
+
+The page also has a **Movies** section, built from `playlist-data/filmes.txt`: one movie per
+line, ideally with its year (`The Return 2024`); `Name / Other name 2003` tries both names.
+Movies stay in the file's order, which is the download priority; never sort them.
+That private file mirrors the unticked entries of the Google Keep note "Filmes". `watch.ps1`
+runs `keep-sync.ps1` before the playlist manager, and about once a day it ticks in Keep the
+movies that are in Plex (or were watched there) and repeated movies, keeping the highest
+copy, then copies the rest. It never deletes or reorders entries. Run `keep-sync.ps1 -Setup`
+once to save a Google token in Windows Credential Manager. It uses the unofficial `gkeepapi`
+library; if a sync fails, the old list stays and the page says so. A manual edit to
+`filmes.txt` is replaced by the next sync: edit the note instead.
+A movie is listed while it is neither in Plex nor watched. Unreleased ones keep their place in
+the list with their release date, but do not take a slot in the current round. TMDb matches are saved in `playlist-data/filmes-tmdb.json`.
+Films not originally in English show both names, English and original; the search box finds
+either one, and the text of your note.
+
+**Remove** and **Add a movie** on the page also change the Keep note. The page writes them to
+`playlist-data/page-changes.json`; the next hourly run applies them to Keep, empties the file and
+rebuilds the page. Until then each change can be undone on the page. The browser (Chrome or Edge)
+asks for that file once, and may ask again for permission to write it. Remove deletes the entry,
+and any repeat of it, from the note. No history is kept: `keep-sync.json` only notes the time of
+the last change applied.
+
+IMDb scores come from OMDb; both Rotten Tomatoes scores, critics and public, come from Plex's
+metadata service through the server's own Plex token. The site's icons are kept in the private
+`playlist-data/icons`; a missing one shows as text. Put a free key from omdbapi.com in
+`omdbApiKey` in the private config; without it the page simply has no scores. They are saved in
+`playlist-data/ratings.json`. Rotten Tomatoes has no scores for single episodes.
+Each score opens its page on that site; without an exact Rotten Tomatoes address, a search.
+
+The page groups movies into **rounds of five**, matching how they are downloaded to control
+storage. Any wanted movie that reaches Plex fills a slot, and after five the next round starts
+(`playlist-data/movie-round.json`). Open slots follow the note's order, so moving an entry down
+in Keep skips it for now.
+A traffic light says whether to start a round: green when the drives with library folders have
+at least `movieRoundMinFreeGB` (250) free together, red below that, amber once a round has
+started. It applies only to movies.
+A title that fits several films is shown as "not matched on TMDb" until you add a year or
+put the right `TmdbId` in that file.
+
 If an episode was watched where Plex cannot see it (for example on another device, before
 its file was retired), add a durable override to the private config so the generator keeps
 it out of the checklist:
