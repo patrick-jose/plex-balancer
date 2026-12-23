@@ -5,6 +5,8 @@ if (-not (Test-Path -LiteralPath $python)) { Write-Host 'Python is not set up (j
 $checks = & $python -B (Join-Path $PSScriptRoot '_justwatch_sync_checks.py') | ConvertFrom-Json
 Assert-True 'the JustWatch list is copied without changing it' $checks.copies
 Assert-True 'with nothing to remove it asks about once a day' $checks.interval
+Assert-True 'popular titles are saved in order, without the known ones' $checks.popular
+Assert-True 'without the popular titles the sync still works' $checks.popular_fails
 Assert-True 'a preview removes nothing' $checks.preview
 Assert-True 'a removal the list does not confirm is an error' $checks.unconfirmed
 Assert-True 'after an error it waits before trying again' $checks.backs_off

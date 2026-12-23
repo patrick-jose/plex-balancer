@@ -13,6 +13,13 @@ with tempfile.TemporaryDirectory() as data:
     films = {f'tm{n}': 1950 + n % 70 for n in range(1, 241)}
     justwatch_sync.PAGES_END = 150
     def ask(operation, query, variables):
+        if operation == 'GetPopularTitles':
+            if broken.get('popular'): raise RuntimeError('no popular titles today')
+            kind, start = variables['filter']['objectTypes'][0], int(variables['after'] or 0)
+            def node(n):
+                own = {1: {'watchlistEntryV2': {'createdAt': 'x'}}, 2: {'dislikelistEntry': {'createdAt': 'x'}}, 3: {'seenlistEntry': {'createdAt': 'x'}} if kind == 'MOVIE' else {'seenState': {'seenEpisodeCount': 4}}}
+                return {'node': {'id': f"{'tm' if kind == 'MOVIE' else 'ts'}{9000 + n}", 'content': {'title': f'Hit {n}'}, **own.get(n, {})}}
+            return {'popularTitles': {'pageInfo': {'endCursor': str(start + 100), 'hasNextPage': True}, 'edges': [node(n) for n in range(start + 1, start + 101)]}}
         if operation == 'GetTitleListV2':
             years = variables['filter'].get('releaseYear')
             rows, start = sorted(i for i, y in films.items() if not years or years['min'] <= y <= years['max']), int(variables['after'] or 0)
@@ -47,8 +54,14 @@ with tempfile.TemporaryDirectory() as data:
     code, out = run()
     result['copies'] = code == 0 and len(load('justwatch.json')['shows']) == 60 and not sent and load('justwatch.json')['shows'][0]['title'].startswith('S\u00e9rie')
     result['films'] = len(load('justwatch-movies.json')['movies']) == 240 and 'movies' in out
+    result['popular'] = all([t['id'] for t in load(f'justwatch-popular-{kind}.json')[kind]] == [f'{p}{9000 + n}' for n in range(4, 301)] for kind, p in (('shows', 'ts'), ('movies', 'tm')))
     result['interval'] = run() == (0, '')
-    save('review.json', dict(Choices=[choice(1, 'keep', 1), choice(2, 'remove', 2), choice(3, 'remove', 3), choice(4, 'remove', 4), choice(5, 'later', 5), choice(6, 'remove', 6), choice(99, 'remove', 7)]))
+    broken['popular'] = True
+    before = load('justwatch-popular-shows.json')
+    code, out = run('--force')
+    result['popular_fails'] = code == 0 and 'popular shows were not updated' in out and load('justwatch-popular-shows.json') == before and not load('justwatch-sync.json')['Error']
+    broken.clear()
+    save('review.json', dict(Choices=[choice(1, 'keep', 1), choice(2, 'remove', 2), choice(3, 'remove', 3), choice(4, 'remove', 4), choice(5, 'later', 5), choice(6, 'remove', 6), choice(99, 'remove', 7), choice(8, 'gone', 8)]))
     page((3, 'keep'), (4, 'clear'), (7, 'remove'))
     code, out = run('--preview')
     result['preview'] = code == 0 and not sent and '3 marked, 1 would be removed' in out
@@ -62,7 +75,7 @@ with tempfile.TemporaryDirectory() as data:
     code, out = run()
     # ts7 was answered on the page only: the manager has not stored it yet.
     result['next_run'] = 'ts7' in removed() and 'ts7' not in account
-    result['only_marked'] = removed() == ['ts6', 'ts7'] and all(state is False for _, _, state in sent) and {'ts1', 'ts3', 'ts4', 'ts5'} <= account
+    result['only_marked'] = removed() == ['ts6', 'ts7'] and all(state is False for _, _, state in sent) and {'ts1', 'ts3', 'ts4', 'ts5', 'ts8'} <= account
     result['both_lists'] = [o for o, _, _ in sent] == ['SetInWatchlist', 'setInTvShowTracking'] * 2
     result['confirmed'] = 'ts6' not in {s['id'] for s in load('justwatch.json')['shows']}
     save('review.json', dict(Choices=[choice(n, 'remove', n) for n in (10, 11, 12)]))

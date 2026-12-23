@@ -1,4 +1,4 @@
-"""Remove the shows and movies marked in the daily review from JustWatch and copy both lists. Run through justwatch-sync.ps1.
+"""Remove the shows and movies marked in the daily review from JustWatch, copy both lists and the most popular titles. Run through justwatch-sync.ps1.
 
 Only titles whose newest answer is "remove" are removed, on the first run after it. Nothing is ever added. JustWatch has no public access to lists: this repeats the
 website's own requests, so JustWatch can break it.
@@ -35,10 +35,24 @@ MOVIES = '''query GetTitleListV2($country: Country!, $language: Language!, $firs
     } } }
   }
 }'''
+# The same order as justwatch.com/br/filmes and /br/series. Signed in, it also tells what the user already knows.
+POPULAR = '''query GetPopularTitles($country: Country!, $language: Language!, $first: Int!, $after: String, $filter: TitleFilter) {
+  popularTitles(country: $country, filter: $filter, sortBy: POPULAR, first: $first, after: $after) {
+    pageInfo { endCursor hasNextPage }
+    edges { node { __typename id
+      ... on Movie { seenlistEntry { createdAt } watchlistEntryV2 { createdAt } dislikelistEntry { createdAt } }
+      ... on Show { seenState(country: $country) { seenEpisodeCount } tvShowTrackingEntry { createdAt } watchlistEntryV2 { createdAt } dislikelistEntry { createdAt } }
+      ... on MovieOrShow { content(country: $country, language: $language) { title originalTitle originalReleaseYear fullPath externalIds { imdbId tmdbId } } }
+    } }
+  }
+}'''
+POPULAR_PAGES = 3  # Of 100 titles each.
 # Each list has its own files, so trouble with one never holds back the other.
 KINDS = {
-    'shows': {'list': 'justwatch.json', 'review': 'review.json', 'status': 'justwatch-sync.json', 'id': r'ts\d+'},
-    'movies': {'list': 'justwatch-movies.json', 'review': 'review-movies.json', 'status': 'justwatch-movies-sync.json', 'id': r'tm\d+'}}
+    'shows': {'list': 'justwatch.json', 'review': 'review.json', 'status': 'justwatch-sync.json', 'id': r'ts\d+',
+              'popular': 'justwatch-popular-shows.json', 'type': 'SHOW'},
+    'movies': {'list': 'justwatch-movies.json', 'review': 'review-movies.json', 'status': 'justwatch-movies-sync.json', 'id': r'tm\d+',
+               'popular': 'justwatch-popular-movies.json', 'type': 'MOVIE'}}
 PAGES_END = 1900  # JustWatch refuses to page past about 2000 titles.
 
 
@@ -149,6 +163,25 @@ def read_shows(ask, pause):
     return saved_list('shows', page['totalCount'], shows)
 
 
+def read_popular(ask, kind, pause):
+    """The most popular titles in Brazil, most popular first, without those seen, tracked, disliked or on the watchlist."""
+    titles, cursor = {}, ''
+    for _ in range(POPULAR_PAGES):
+        time.sleep(pause)
+        page = ask('GetPopularTitles', POPULAR, {'country': 'BR', 'language': 'en', 'first': 100, 'after': cursor,
+                                                 'filter': {'objectTypes': [KINDS[kind]['type']]}})['popularTitles']
+        for node in (edge['node'] for edge in page['edges']):
+            known = any(node.get(k) for k in ('seenlistEntry', 'watchlistEntryV2', 'dislikelistEntry', 'tvShowTrackingEntry'))
+            if not known and not (node.get('seenState') or {}).get('seenEpisodeCount') and re.fullmatch(KINDS[kind]['id'], node.get('id') or ''):
+                titles[node['id']] = record(node)
+        cursor = page['pageInfo']['endCursor']
+        if not page['pageInfo']['hasNextPage'] or not cursor:
+            break
+    if not titles:
+        raise RuntimeError('JustWatch gave no popular titles')
+    return {'app': 'plex-balancer-justwatch', kind: list(titles.values())}
+
+
 def marked(data, kind):
     """Titles to remove: listed, and "remove" is the newest answer, stored already or still on the page."""
     files = KINDS[kind]
@@ -209,7 +242,13 @@ def sync(data, kind, status, preview, ask, pause):
     if problem:
         raise problem
     known = {s['id'] for s in old}
-    return [f"JustWatch synced: {len(ids)} {kind}, {len(gone)} removed, {len(ids - known)} new, {len(todo) - len(gone)} still to remove."] + ['  removed: ' + c['Title'] for c in gone]
+    lines = [f"JustWatch synced: {len(ids)} {kind}, {len(gone)} removed, {len(ids - known)} new, {len(todo) - len(gone)} still to remove."] + ['  removed: ' + c['Title'] for c in gone]
+    # Only an extra for the review: without it the older popular list stays in use.
+    try:
+        write_text(os.path.join(data, KINDS[kind]['popular']), json.dumps(read_popular(ask, kind, pause), ensure_ascii=False, indent=1))
+    except Exception as e:
+        lines.append(f'The popular {kind} were not updated: {e}'[:300])
+    return lines
 
 
 def main(argv=None, open_justwatch=connect, pause=0.4):

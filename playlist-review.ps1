@@ -2,6 +2,8 @@
 # movies on its watchlist (justwatch-movies.json). Loaded by playlist-lib.ps1. The page shows a few
 # random ones a day to keep or remove; the answers arrive in page-changes.json and are kept for good
 # in review.json and review-movies.json. justwatch_sync.py removes from JustWatch what was marked.
+# A few of the most popular titles on JustWatch (justwatch-popular-*.json) are mixed in. The page does
+# not say which. An answered title never comes back: a removal finished on JustWatch stays as "gone".
 
 function ConvertTo-PlaylistMovieFacts {
     param($Detail)
@@ -26,7 +28,9 @@ function ConvertTo-PlaylistMovieFacts {
 function Get-PlaylistReview {
     # A small random pool is prepared here, so the page needs facts for a few shows only.
     # Shows are the library's shows, or its movies when Kind is movies: TMDb numbers them separately.
-    param([string]$ListPath, [string]$StatePath, [string]$ChangesPath, [object[]]$Shows = @(), [int]$PoolSize = 90, [int]$PerRun = 30, [ValidateSet('shows', 'movies')][string]$Kind = 'shows', [string[]]$WatchedIds = @())
+    param([string]$ListPath, [string]$StatePath, [string]$ChangesPath, [object[]]$Shows = @(), [int]$PoolSize = 90, [int]$PerRun = 30, [ValidateSet('shows', 'movies')][string]$Kind = 'shows', [string[]]$WatchedIds = @(),
+        # Popular titles from another list. SkipIds are TMDb ids the user already chose elsewhere.
+        [string]$PopularPath = '', [string[]]$SkipIds = @(), [int]$PopularPool = 30, [int]$PopularPerRun = 10)
     $ofMovies = $Kind -eq 'movies'
     if (-not (Test-Path -LiteralPath $ListPath)) { return $null }
     $list = [IO.File]::ReadAllText($ListPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
@@ -39,6 +43,15 @@ function Get-PlaylistReview {
         foreach ($choice in @($saved.Choices | Where-Object { $_ })) { $choices[[string]$choice.Id] = $choice }
         $pool = @($saved.Pool | Where-Object { $_ })
     }
+    $popular = @()
+    if ($PopularPath -and (Test-Path -LiteralPath $PopularPath)) {
+        try { $popular = @(([IO.File]::ReadAllText($PopularPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).$Kind | Where-Object { $_ -and -not $listed.ContainsKey([string]$_.id) }) } catch { }
+    }
+    # Prepared popular titles carry their own Show, since they may leave the popular list meanwhile.
+    $titles = @{}
+    foreach ($show in $popular) { $titles[[string]$show.id] = $show }
+    foreach ($entry in $pool) { $show = Get-PlaylistProp $entry 'Show'; if ($show) { $titles[[string]$entry.Id] = $show } }
+    foreach ($id in $listed.Keys) { $titles[$id] = $listed[$id] }
 
     # A damaged file must not lose the review; the page writes it again.
     $events = @()
@@ -49,7 +62,9 @@ function Get-PlaylistReview {
     foreach ($event in $events) {
         $applied = [string]$event.at
         $id = [string]$event.id
-        $show = $listed[$id]; $old = $choices[$id]
+        $show = $titles[$id]; $old = $choices[$id]
+        # justwatch_sync.py runs first, so a title just removed there has already left the list.
+        if (-not $show -and -not $old -and $id -match '^t[sm]\d+$' -and (Get-PlaylistProp $event 'title' '')) { $show = [pscustomobject]@{ title = [string]$event.title; year = 0; tmdbId = '' } }
         if (-not $show -and -not $old) { continue }
         if ($event.choice -eq 'clear') { $choices.Remove($id); continue }
         if ($event.choice -notin 'keep', 'remove', 'later') { continue }
@@ -61,30 +76,45 @@ function Get-PlaylistReview {
         }
         if ($event.choice -eq 'later') { $pool = @($pool | Where-Object { $_.Id -ne $id }) }
     }
-    # Gone from JustWatch, so that removal is finished. A kept show stays kept: it may just have been started.
-    foreach ($id in @($choices.Keys)) { if ($choices[$id].Choice -ne 'keep' -and -not $listed.ContainsKey($id)) { $choices.Remove($id) } }
+    # Not on JustWatch any more, so that removal is finished. It is remembered, or a popular title would come back.
+    # "gone" also keeps justwatch_sync.py from removing a title the user adds to JustWatch again later.
+    foreach ($id in @($choices.Keys)) { if ($choices[$id].Choice -eq 'remove' -and -not $listed.ContainsKey($id)) { $choices[$id].Choice = 'gone' } }
 
     $decided = { param($Id) $choices.ContainsKey($Id) -and $choices[$Id].Choice -ne 'later' }
-    $pool = @($pool | Where-Object { $listed.ContainsKey([string]$_.Id) -and -not (& $decided ([string]$_.Id)) })
+    # A popular title must be new to the user: not listed, answered, owned, watched or chosen under any other id.
+    $ownedIds = @($Shows | ForEach-Object Ids)
+    $taken = @{}
+    foreach ($id in @($SkipIds) + @($listed.Values | ForEach-Object tmdbId) + @($choices.Values | Where-Object Choice -ne 'later' | ForEach-Object TmdbId)) { if ($id) { $taken[[string]$id] = $true } }
+    foreach ($id in @($ownedIds) + @($WatchedIds)) { if ($id -like 'tmdb://*') { $taken[$id.Substring(7)] = $true } }
+    $popular = @($popular | Where-Object { -not $_.tmdbId -or -not $taken.ContainsKey([string]$_.tmdbId) })
+    $pool = @($pool | Where-Object { -not (& $decided ([string]$_.Id)) -and ($listed.ContainsKey([string]$_.Id) -or ((Get-PlaylistProp $_ 'Show') -and -not $taken.ContainsKey([string]$_.TmdbId))) })
     $inPool = @{}; foreach ($entry in $pool) { $inPool[[string]$entry.Id] = $true }
-    $want = [math]::Min($PerRun, $PoolSize - $pool.Count)
+    $ready = @($pool | Where-Object { -not $listed.ContainsKey([string]$_.Id) }).Count
     $new = @()
-    if ($want -gt 0) {
-        $open = @($listed.Keys | Where-Object { -not $inPool[$_] -and -not $choices.ContainsKey($_) })
-        if ($open.Count) { $new = @($open | Get-Random -Count ([math]::Min($want, $open.Count))) }
+    foreach ($source in @(
+            @{ Ids = @($listed.Keys); Want = [math]::Min($PerRun, $PoolSize - ($pool.Count - $ready)); Among = [int]::MaxValue },
+            # Random too, but among the 100 most popular ones still open.
+            @{ Ids = @($popular | ForEach-Object { [string]$_.id }); Want = [math]::Min($PopularPerRun, $PopularPool - $ready); Among = 100 })) {
+        $want = $source.Want; $picked = @()
+        if ($want -le 0) { continue }
+        $open = @($source.Ids | Where-Object { -not $inPool[$_] -and -not $choices.ContainsKey($_) } | Select-Object -First $source.Among)
+        if ($open.Count) { $picked = @($open | Get-Random -Count ([math]::Min($want, $open.Count))) }
         # "Not sure" comes back only after everything else, and never on the same day.
-        if ($new.Count -lt $want) {
+        if ($picked.Count -lt $want) {
             $limit = (Get-Date).ToUniversalTime().AddDays(-1).ToString('yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-            $new += @($choices.Values | Where-Object { $_.Choice -eq 'later' -and -not $inPool[$_.Id] -and [string]::CompareOrdinal($_.At, $limit) -lt 0 } | Sort-Object At | Select-Object -First ($want - $new.Count) | ForEach-Object Id)
+            $again = @{}; foreach ($id in $source.Ids) { $again[$id] = $true }
+            $picked += @($choices.Values | Where-Object { $_.Choice -eq 'later' -and $again[$_.Id] -and -not $inPool[$_.Id] -and [string]::CompareOrdinal($_.At, $limit) -lt 0 } | Sort-Object At | Select-Object -First ($want - $picked.Count) | ForEach-Object Id)
         }
+        $new += $picked
     }
     $stale = @($pool | Where-Object { [datetime]$_.At -lt (Get-Date).AddDays(-7) } | Select-Object -First $PerRun | ForEach-Object Id)
     $failed = 0; $worked = 0
     foreach ($id in @($new) + @($stale)) {
         # Without TMDb there is no point in asking for every show.
         if ($failed -ge 3 -and -not $worked) { break }
-        $show = $listed[$id]
+        $show = $titles[$id]
         $entry = [pscustomobject]@{ Id = $id; TmdbId = [string]$show.tmdbId; Guess = $false; Facts = $null; At = (Get-Date).ToString('o') }
+        if (-not $listed.ContainsKey($id)) { $entry | Add-Member -NotePropertyName Show -NotePropertyValue $show }
         try {
             if (-not $entry.TmdbId) {
                 $text = "$($show.title) $(if ($show.year) { $show.year })".Trim()
@@ -101,12 +131,11 @@ function Get-PlaylistReview {
     $state = [ordered]@{ Applied = $applied; Choices = @($choices.Values | Sort-Object Id); Pool = $pool }
     if ((ConvertTo-Json -InputObject $state -Depth 30).Trim() -cne $before.Trim()) { Write-PlaylistJson -Path $StatePath -Value $state }
 
-    $ownedIds = @($Shows | ForEach-Object Ids)
     $items = @(foreach ($entry in $pool) {
-        $show = $listed[[string]$entry.Id]
+        $show = $titles[[string]$entry.Id]
         $item = if ($entry.Facts) { $entry.Facts.PSObject.Copy() } else { [pscustomobject]@{ Title = [string]$show.title; ImdbId = ''; LastAir = ''; ReleaseDate = '' } }
         if (-not $item.ImdbId) { $item.ImdbId = [string]$show.imdbId }
-        $extra = @{ Id = [string]$entry.Id; TmdbId = [string]$entry.TmdbId; Guess = [bool]$entry.Guess; Year = [int]$show.year; Path = [string]$show.path; ReleaseDate = $(if ($ofMovies) { $item.ReleaseDate } else { $item.LastAir }); Watched = [bool]($entry.TmdbId -and "tmdb://$($entry.TmdbId)" -in $WatchedIds); InPlex = [bool]($entry.TmdbId -and "tmdb://$($entry.TmdbId)" -in $ownedIds) }
+        $extra = @{ Id = [string]$entry.Id; Popular = -not $listed.ContainsKey([string]$entry.Id); TmdbId = [string]$entry.TmdbId; Guess = [bool]$entry.Guess; Year = [int]$show.year; Path = [string]$show.path; ReleaseDate = $(if ($ofMovies) { $item.ReleaseDate } else { $item.LastAir }); Watched = [bool]($entry.TmdbId -and "tmdb://$($entry.TmdbId)" -in $WatchedIds); InPlex = [bool]($entry.TmdbId -and "tmdb://$($entry.TmdbId)" -in $ownedIds) }
         foreach ($name in $extra.Keys) { $item | Add-Member -NotePropertyName $name -NotePropertyValue $extra[$name] -Force }
         $item
     })
@@ -116,7 +145,7 @@ function Get-PlaylistReview {
     $sync = $null; $syncPath = Join-Path (Split-Path -Parent $ListPath) $(if ($ofMovies) { 'justwatch-movies-sync.json' } else { 'justwatch-sync.json' })
     if (Test-Path -LiteralPath $syncPath) { try { $sync = [IO.File]::ReadAllText($syncPath) | ConvertFrom-Json } catch { } }
     return [pscustomobject]@{
-        Kind = $Kind; Sync = $sync; Applied = $applied; Total = $listed.Count; Left = $listed.Count - @($listed.Keys | Where-Object { & $decided $_ }).Count
+        Kind = $Kind; Sync = $sync; Applied = $applied; Total = $listed.Count; Left = $listed.Count - @($listed.Keys | Where-Object { & $decided $_ }).Count + @($items | Where-Object Popular).Count
         Items = $items; Kept = $kept; Removed = $removed; Failed = $failed
         Next = @($kept | Where-Object Next | ForEach-Object { [pscustomobject]@{ Text = "$($_.Title) $(if ($_.Year) { $_.Year })".Trim(); TmdbId = $_.TmdbId; Added = ([string]$_.At).Substring(0, 10) } })
     }
@@ -141,7 +170,7 @@ function Get-PlaylistReviewSection {
         if ($problem.Contains('-Setup')) { $retry = 'Trying again cannot fix this: run justwatch-sync.ps1 -Setup, then the next hourly run syncs again.' }
     }
     $warning = if ($problem) { "<p class=`"sync-warning`" role=`"alert`">JustWatch sync is failing. $(& $Encode $retry)</p>" } else { '' }
-    $html = @("<section id=`"$id`" class=`"review-box`" data-kind=`"$($Review.Kind)`" hidden><div class=`"head`"><p id=`"$id-count`" role=`"status`"></p><progress id=`"$id-day`" class=`"review-day`" " + 'max="15" value="0" aria-label="Reviewed today"></progress>' + $warning + '</div>')
+    $html = @("<section id=`"$id`" class=`"review-box`" data-kind=`"$($Review.Kind)`" hidden><div class=`"head`"><p id=`"$id-count`" role=`"status`"></p><progress id=`"$id-day`" class=`"review-day`" " + 'max="20" value="0" aria-label="Reviewed today"></progress>' + $warning + '</div>')
     $html += '<ul class="review">'
     foreach ($item in $Review.Items) {
         $facts = ''; $length = ''; $state = ''; $people = ''
@@ -166,7 +195,7 @@ function Get-PlaylistReviewSection {
         $known = if ($item.InPlex) { 'Already in your Plex library' } elseif ($item.Watched) { 'You watched it on Plex' } elseif ($item.TmdbId -and $item.TmdbId -in $ConsideredIds) { if ($ofMovies) { 'Already in your download list' } else { 'Already in Shows to consider' } } else { '' }
         $image = [string](Get-PlaylistProp $item 'Poster' '')
         $glow = if ($image -match '^/[\w.-]+$') { " style=`"--poster:url('https://image.tmdb.org/t/p/w92$image')`"" } else { '' }
-        $html += "<li class=`"cand`" data-review=`"$(& $Encode $item.Id)`" tabindex=`"-1`" hidden data-year=`"$year`"$(if ($ofMovies -and $known) { ' data-known' })$glow><div class=`"thumb`">$(& $Poster $image $item.Title 'w342')</div><div class=`"what`"><h3 class=`"title`">$(& $Encode $item.Title)</h3>"
+        $html += "<li class=`"cand`" data-review=`"$(& $Encode $item.Id)`" tabindex=`"-1`" hidden data-year=`"$year`"$(if ($item.Popular) { ' data-popular' })$(if ($ofMovies -and $known) { ' data-known' })$glow><div class=`"thumb`">$(& $Poster $image $item.Title 'w342')</div><div class=`"what`"><h3 class=`"title`">$(& $Encode $item.Title)</h3>"
         if (Get-PlaylistProp $item 'Original' '') { $html += "<span class=`"original`" dir=`"auto`">$(& $Encode $item.Original)</span>" }
         $html += "<p class=`"facts`">$(& $Encode $facts)</p><p class=`"facts`">$(& $Encode $length)</p>$people<div class=`"line`">$(& $Scores (Get-PlaylistProp $item 'Rating') $item.Title)$state</div>"
         if ($known) { $html += "<p class=`"known`">$known</p>" }
@@ -202,9 +231,9 @@ function Get-PlaylistReviewSection {
 $script:PlaylistReviewStyle = @'
 
 .review-tabs { display: flex; gap: 10px; margin-bottom: 20px; }
-.review-tabs button { min-height: 44px; padding: 8px 24px; border-color: color-mix(in srgb, var(--tint) 45%, var(--bg)); border-radius: 22px; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
-.review-tabs button:hover { color: var(--text); border-color: var(--tint); }
-.review-tabs [aria-pressed=true] { background: color-mix(in srgb, var(--tint) 40%, var(--bg)); border-color: var(--tint); color: var(--text); }
+.review-tabs button { min-height: 44px; padding: 8px 24px; border-color: transparent; border-radius: 22px; background: var(--control); color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.review-tabs button:hover { background: var(--control-hover); color: var(--text); }
+.review-tabs [aria-pressed=true], .review-tabs [aria-pressed=true]:hover { background: var(--fill); color: var(--on); }
 .review-tabs span { margin-left: 10px; font-weight: 400; }
 .review-tabs ~ .review-box > .head { margin-top: 0; }
 .head .sync-warning { flex-basis: 100%; color: var(--accent); font-weight: 600; }
@@ -213,12 +242,12 @@ $script:PlaylistReviewStyle = @'
 .review .cand { min-height: 420px; }
 .review .cand:focus, .review-done:focus { outline: none; }
 .review .plot { -webkit-line-clamp: 5; }
-.known { margin-top: 12px !important; color: #ffcf66; font-weight: 600; }
+.known { margin-top: 12px !important; color: var(--accent); font-weight: 600; }
 .review .choose button { margin-left: 0; padding: 8px 20px; border-color: var(--line); border-radius: 20px; background: rgb(255 255 255 / .14); color: var(--text); font-weight: 600; }
 .review .choose button:hover { background: rgb(255 255 255 / .26); }
-.review .choose button[data-choice=keep] { background: #ffcf66; color: #1a1300; }
-.review .choose button[data-choice=keep]:hover { background: #ffdf99; }
-.review .choose button[data-choice=remove]:hover { background: #b3362f; }
+.review .choose button[data-choice=keep] { background: var(--fill); color: var(--on); }
+.review .choose button[data-choice=keep]:hover { background: var(--focus); }
+.review .choose button[data-choice=remove]:hover { background: #c72c05; }
 .review .links { margin-top: 0; padding-top: 12px; }
 .review .links .go { background: none; padding: 0 12px 0 0; font-weight: 400; text-decoration: underline; }
 .review-done { max-width: 900px; margin: 0 auto; padding: 40px 24px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; text-align: center; }

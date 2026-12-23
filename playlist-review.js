@@ -1,7 +1,8 @@
 // The daily reviews, of shows and of movies, on the download page (see playlist-review.ps1). Answers wait in this browser
 // and in page-changes.json until the hourly run has stored them.
 window.plexReview = (() => {
-  const DAILY = 15;
+  // Of each 20 titles a day, 5 are popular ones from outside the user's lists.
+  const DAILY = 20, POPULAR = 5;
   // The page's own list of movies to download, given by start().
   let films = { add() { }, cancel() { } };
 const reviewOf = (prefix, ofMovies, changed) => {
@@ -32,7 +33,18 @@ const reviewOf = (prefix, ofMovies, changed) => {
     return now;
   };
   const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-'); };
-  const day = () => { const d = load(key + '-day', {}); return d.day === today() ? d : { day: today(), done: 0, goal: DAILY }; };
+  const day = () => { const d = load(key + '-day', {}); return d.day === today() ? { ...d, goal: Math.ceil(d.goal / DAILY) * DAILY } : { day: today(), done: 0, goal: DAILY }; };
+  // Whether the day's title number n is a popular one: random places, the same ones after a reload.
+  const popularAt = (d, n) => {
+    const from = n - n % DAILY, mix = i => {
+      let h = 2166136261;
+      for (const c of `${key} ${d.day} ${i}`) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+      h = Math.imul(h ^ h >>> 16, 2246822507);
+      h = Math.imul(h ^ h >>> 13, 3266489909);
+      return (h ^ h >>> 16) >>> 0;
+    };
+    return Array.from({ length: DAILY }, (_, i) => from + i).sort((a, b) => mix(a) - mix(b)).slice(0, POPULAR).includes(n);
+  };
   const setDay = d => localStorage.setItem(key + '-day', JSON.stringify(d));
 
   let saved = () => { }, touched = 0;
@@ -118,7 +130,8 @@ const reviewOf = (prefix, ofMovies, changed) => {
     get('day').max = d.goal;
     get('day').value = d.done;
     const open = cards.filter(c => !now.has(c.dataset.review)), finished = d.done >= d.goal;
-    for (const card of cards) card.hidden = finished || card !== open[0];
+    const popular = popularAt(d, d.done), next = open.find(c => 'popular' in c.dataset === popular) || open[0];
+    for (const card of cards) card.hidden = finished || card !== next;
     const end = get('done');
     end.hidden = !finished && open.length > 0;
     end.querySelector('strong').textContent = !left ? 'The whole list is reviewed' : finished ? 'Done for today' : `No more ${noun}s ready`;
@@ -135,7 +148,9 @@ const reviewOf = (prefix, ofMovies, changed) => {
   get('undo').onclick = back;
   for (const kind of ['kept', 'removed']) get(kind).ontoggle = () => lists(choices());
   if (get('copy')) get('copy').onclick = async () => {
-    const list = [...choices()].filter(([, c]) => c.choice === 'remove').map(([id]) => ({ id, title: shows.get(id).title }));
+    // A popular title was never on the JustWatch list.
+    const listed = id => !cards.some(c => c.dataset.review === id && 'popular' in c.dataset);
+    const list = [...choices()].filter(([id, c]) => c.choice === 'remove' && listed(id)).map(([id]) => ({ id, title: shows.get(id).title }));
     const told = get('removed').querySelector('[role=status]');
     const text = data.script.replace('/*REMOVE*/[]', () => JSON.stringify(list));
     let copied = true;

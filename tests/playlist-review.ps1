@@ -128,6 +128,34 @@ try {
     Assert-True 'a refused sign-in asks for the setup, not for patience' (([regex]::Matches($refused, 'class="sync-warning"[^>]*>JustWatch sync is failing\. Trying again cannot fix this: run justwatch-sync\.ps1 -Setup')).Count -eq 2 -and -not $refused.Contains('It tries again'))
     & $answer @()
 
+    # Popular titles from outside the list are mixed in, and an answered one never returns.
+    $hits = Join-Path $tmp 'justwatch-popular-movies.json'; $hitState = Join-Path $tmp 'review-hits.json'
+    $popular = {
+        param([int[]]$Ids)
+        [IO.File]::WriteAllText($hits, (ConvertTo-Json -InputObject ([ordered]@{ movies = @($Ids | ForEach-Object { [ordered]@{ id = "tm$_"; title = "Hit $_"; year = 2020; path = "/br/filme/h-$_"; tmdbId = "$_"; imdbId = '' } }) }) -Depth 5))
+    }
+    $mixed = { param($Size = 3) Get-PlaylistReview -Kind movies -ListPath $filmList -StatePath $hitState -ChangesPath $changesPath -PopularPath $hits -PopularPool $Size -PopularPerRun $Size -Shows @([pscustomobject]@{ Ids = @('tmdb://101') }) -WatchedIds @('tmdb://102') -SkipIds @('103') }
+    & $popular @(6, 101, 102, 103, 104, 105, 106, 107)
+    $h = & $mixed
+    $extras = @($h.Items | Where-Object Popular)
+    Assert-True 'popular titles join the own ones' ($h.Items.Count -eq 9 -and $extras.Count -eq 3 -and $h.Left -eq 9)
+    Assert-True 'known, owned, watched and noted titles are not suggested' (-not @($extras | Where-Object { $_.Id -notin 'tm104', 'tm105', 'tm106', 'tm107' }).Count)
+    Write-PlaylistDownloadList -Path $page -MovieReview $h
+    Assert-Equal 'the page marks popular cards for its script only' ([regex]::Matches([IO.File]::ReadAllText($page), '<li class="cand"[^>]* data-popular')).Count 3
+    & $popular @(104..107)
+    [IO.File]::WriteAllText($changesPath, (ConvertTo-Json -InputObject ([ordered]@{ movies = @([ordered]@{ at = '2026-01-01T10:00:01.000Z'; id = $extras[0].Id; title = 'Hit'; choice = 'remove'; next = $false }, [ordered]@{ at = '2026-01-01T10:00:02.000Z'; id = $extras[1].Id; title = 'Hit'; choice = 'keep'; next = $false }, [ordered]@{ at = '2026-01-01T10:00:03.000Z'; id = $extras[2].Id; title = 'Hit'; choice = 'later'; next = $false }) }) -Depth 5))
+    $h = & $mixed 10
+    Assert-True 'an answered popular title is not suggested again' (@($h.Items | Where-Object Popular).Count -eq 2 -and @($h.Items | Where-Object { $_.Id -eq $extras[0].Id -or $_.Id -eq $extras[1].Id }).Count -eq 0)
+    Assert-True 'a popular title does not wait to leave JustWatch' ($h.Removed.Count -eq 0 -and $h.Kept.Count -eq 1)
+    # justwatch_sync.py has already taken tm50 off the list when its answer is stored.
+    & $popular @(50, 104)
+    [IO.File]::WriteAllText($changesPath, '{"movies":[{"at":"2026-01-01T10:00:09.000Z","id":"tm50","title":"Film 50","choice":"remove","next":false}]}')
+    [void](& $mixed 10); [IO.File]::WriteAllText($changesPath, '{"movies":[]}')
+    Assert-True 'a title removed from JustWatch does not return as a popular one' ('tm50' -notin (& $mixed 10).Items.Id)
+    [IO.File]::WriteAllText($hits, '{broken')
+    Assert-True 'a damaged popular list costs nothing' ((& $mixed 10).Items.Count -ge 6)
+    & $answer @()
+
     $import = Join-Path $script:TestRoot 'justwatch-import.ps1'
     $left = @(1..60 | Where-Object { "ts$_" -ne $ids[1] -and "ts$_" -ne $ids[0] })
     & $save $left $export
