@@ -2,10 +2,10 @@
 
 This is the **archive**: every dated investigation, resolved row, move-log finding and
 playlist-gap note about media that was missing from the local Plex library. For the short
-"what do I download" checklist, open `LIBRARY-MISSING.html` instead — the manager regenerates
+"what do I download" checklist, open `LIBRARY-MANAGER.html` instead — the manager regenerates
 that file from TMDb plus the local library on every run.
 
-- **Last updated:** 2026-12-23 10:11 -03:00
+- **Last updated:** 2026-12-23 11:25 -03:00
 - **Source of truth:** Plex library `http://127.0.0.1:32400` (show leaves + file existence), `playlist-data/notifications.json` (TMDb release check), `logs/moves-*.jsonl` (balancer move outcomes).
 - **Companion:** `INCIDENT-move-failed-missing-files.md` (why files vanish after `move_failed`).
 
@@ -28,7 +28,7 @@ used for retirement, so aired episodes already passed in an earlier cycle are st
 listed when their file is missing. Move-log events were also folded in at the time;
 since December 2026 the checklist uses only TMDb and the Plex library. **Watched episodes are excluded** — a viewed item whose file was later
 retired or deleted is not offered for download again. The short checklist
-`LIBRARY-MISSING.html` is regenerated from all of these.
+`LIBRARY-MANAGER.html` is regenerated from all of these.
 
 | Show | Missing | Why it is missing | Notes |
 | --- | --- | --- | --- |
