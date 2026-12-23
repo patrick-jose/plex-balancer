@@ -1,5 +1,5 @@
 # Syncs the Google Keep "Filmes" note with playlist-data\filmes.txt and copies the shows
-# note to playlist-data\series.txt, without changing that one (see keep_sync.py).
+# note to playlist-data\series.txt, removing shows already in Plex (see keep_sync.py).
 #
 #   powershell -ExecutionPolicy Bypass -File .\keep-sync.ps1 -Setup             once, asks for the Google token
 #   powershell -ExecutionPolicy Bypass -File .\keep-sync.ps1 -Force -Preview    show what a sync would do

@@ -4,12 +4,12 @@ Ticks entries whose movie is in Plex (or was watched there) and repeated movies,
 the highest copy, then writes the unticked entries in the note's order. It deletes or adds an
 entry only when the user pressed Remove or Add on the page. gkeepapi is unofficial: Google can break it.
 
-The note "S\u00e9ries" (shows the user is only considering) is copied to series.txt and never changed.
+The note "S\u00e9ries" (shows the user is only considering) is copied to series.txt. It only
+loses shows that are in Plex, unless the match is a guess, and shows removed on the page.
 """
 import argparse, contextlib, datetime, getpass, json, os, re, sys, unicodedata, uuid
 
 SERVICE = 'plex-balancer-keep'
-NO_CHANGES = '{"app": "plex-balancer", "changes": []}\n'
 
 
 def plain(text):
@@ -107,13 +107,15 @@ def page_changes(data):
     return sorted(changes, key=lambda c: c['at']), text
 
 
-def clear_changes(data, text):
-    """Empty the file, unless the page wrote to it meanwhile."""
+def clear_changes(data, text, synced):
+    """Drop the changes up to synced, unless the page wrote to the file meanwhile. The daily review's answers stay."""
     path = os.path.join(data, 'page-changes.json')
     with open(path, encoding='utf-8-sig') as f:
         if f.read() != text:
             return
-    write_text(path, NO_CHANGES)
+    saved = json.loads(text)
+    left = [c for c in saved['changes'] if str(c.get('at', '')) > synced]
+    write_text(path, json.dumps({**saved, 'changes': left}, ensure_ascii=False, indent=2) + '\n')
 
 
 def apply_changes(note, changes, records):
@@ -152,7 +154,7 @@ def sync(data, title, preview, open_keep):
     # A half-read note must neither shrink the list nor cause any ticks.
     if found * 2 < len(old):
         raise RuntimeError(f'Keep returned only {found} entries for a list of {len(old)}; nothing was changed')
-    asked = apply_changes(notes[0], changes, records)
+    asked = apply_changes(notes[0], [c for c in changes if c.get('list') != 'shows'], records)
     items = [i for i in notes[0].unchecked if clean(i.text)]
     entries = [clean(i.text) for i in items]
     kept, in_plex, repeated = plan(entries, records)
@@ -167,16 +169,24 @@ def sync(data, title, preview, open_keep):
     lines = [f"Keep {'preview' if preview else 'synced'}: {len(rows)} wanted, {len(in_plex)} ticked as in Plex, {len(repeated)} ticked as repeated, "
              f"{len(set(rows) - set(old))} added, {len(set(old) - set(rows))} removed."]
     lines += asked + [f'  in Plex: {entries[i]}' for i in in_plex] + [f'  repeated: {entries[i]}' for i in repeated]
-    return lines, changes[-1]['at'] if changes else '', text
+    return lines, changes, text
 
 
-def sync_shows(keep, data, preview):
-    """Copy the unticked shows to series.txt. This note is only ever read."""
+def sync_shows(keep, data, preview, changes=()):
+    """Copy the unticked shows to series.txt. The note loses shows removed on the page or already in Plex."""
     notes = [n for n in keep.all() if plain(n.title) == 'series' and not n.trashed and not n.archived]
     if len(notes) != 1:
         raise RuntimeError(f"expected one note titled 'S\u00e9ries' in Keep, found {len(notes)}")
-    texts = [i.text for i in notes[0].unchecked] if hasattr(notes[0], 'unchecked') else notes[0].text.splitlines()
-    rows = list(dict.fromkeys(t for t in (clean(re.sub(r'^\s*[-*\u2022]\s+', '', t)) for t in texts) if t))
+    note = notes[0]
+    def name(line):
+        return clean(re.sub(r'^\s*[-*\u2022]\s+', '', line))
+    texts = [i.text for i in note.unchecked] if hasattr(note, 'unchecked') else note.text.splitlines()
+    rows = list(dict.fromkeys(t for t in map(name, texts) if t))
+    # When each show was written in the note; a plain text note does not know.
+    added = {}
+    for item in getattr(note, 'unchecked', []):
+        day = item.timestamps.created.date().isoformat()
+        added[name(item.text)] = min(day, added.get(name(item.text), day))
     path = os.path.join(data, 'series.txt')
     try:
         with open(path, encoding='utf-8-sig') as f:
@@ -185,9 +195,32 @@ def sync_shows(keep, data, preview):
         old = []
     if len(rows) * 2 < len(old):
         raise RuntimeError(f'Keep returned only {len(rows)} shows for a list of {len(old)}; the old list was kept')
+    records = read_json(os.path.join(data, 'series-tmdb.json'), [])
+    known = {r['Text']: r.get('TmdbId') for r in records}
+    # A guessed match may be another show, so it never costs the user an entry.
+    owned = {r['Text'] for r in records if r.get('InPlex') and not r.get('Shared')}
+    asked = {clean(str(c['text'])) for c in changes if c['action'] == 'remove'}
+    ids = {known[t] for t in asked if known.get(t)}
+    # Every line for the same show goes, or it would come right back.
+    removed = [t for t in rows if t in asked or known.get(t) in ids]
+    in_plex = [t for t in rows if t in owned and t not in removed]
+    gone = removed + in_plex
+    if gone:
+        rows = [t for t in rows if t not in gone]
+        if hasattr(note, 'unchecked'):
+            for item in list(note.unchecked):
+                if name(item.text) in gone:
+                    item.delete()
+        else:
+            note.text = '\n'.join(t for t in texts if name(t) not in gone)
+        if not preview:
+            keep.sync()
     if rows != old and not preview:
         write_text(path, '\n'.join(rows) + '\n')
-    return f'  shows to consider: {len(rows)}'
+    if not preview:
+        write_text(os.path.join(data, 'series-added.json'), json.dumps([dict(Text=t, Added=added[t]) for t in rows if t in added], indent=1))
+    return '\n'.join([f'  shows to consider: {len(rows)}'] + [f'  show removed on the page: {t}' for t in removed]
+                     + [f'  show in Plex, removed from the note: {t}' for t in in_plex])
 
 
 def main(argv=None, open_keep=connect):
@@ -228,16 +261,21 @@ def main(argv=None, open_keep=connect):
         def open_once():
             opened.append(open_keep())
             return opened[0]
-        lines, synced, text = sync(a.data, a.title, a.preview, open_once)
+        lines, changes, text = sync(a.data, a.title, a.preview, open_once)
         print('\n'.join(lines))
         status.update(LastSuccess=now.isoformat(), Error='')
         status.pop('ShowsError', None)
+        synced = changes[-1]['at'] if changes else ''
+        show_changes = [c for c in changes if c.get('list') == 'shows']
         # The movies are already synced: a problem with this note must not fail them.
         try:
-            print(sync_shows(opened[0], a.data, a.preview))
+            print(sync_shows(opened[0], a.data, a.preview, show_changes))
         except Exception as e:
             status['ShowsError'] = f'{type(e).__name__}: {e}'[:300]
             print('  shows were not read: ' + status['ShowsError'])
+            if show_changes:
+                # Keep these waiting, with whatever was changed after them.
+                synced = max([c['at'] for c in changes if c['at'] < show_changes[0]['at']], default='')
         if synced:
             # The page drops its waiting changes up to here once it is rebuilt.
             status['SyncedChange'] = synced
@@ -251,7 +289,7 @@ def main(argv=None, open_keep=connect):
     if not a.preview:
         write_text(status_path, json.dumps(status, indent=2))
         if synced:
-            clear_changes(a.data, text)
+            clear_changes(a.data, text, synced)
     return code
 
 

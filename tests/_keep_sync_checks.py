@@ -34,13 +34,16 @@ with tempfile.TemporaryDirectory() as data:
     result['ticks'] = sorted(i.text for i in note.checked) == sorted(['In Plex 2020', 'Seen 2001', 'Hope / Hopeu 2026', 'alpha', 'zulu', 'Old one']) and len(syncs) == 1
     def shows_list(): return open(path('series.txt'), encoding='utf-8').read().splitlines()
     result['shows'] = shows_list() == ['Dark', 'Severance 2022'] and len(shows.items) == 4 and len(shows.checked) == 1
+    dates = json.load(open(path('series-added.json'), encoding='utf-8'))
+    result['shows_dated'] = [d['Text'] for d in dates] == ['Dark', 'Severance 2022'] and all(d['Added'] == shows.items[0].timestamps.created.date().isoformat() for d in dates)
     result['nothing_else'] = len(note.items) == 11
     result['interval'] = run() == (0, '')
     note.add('New at the end', False, gkeepapi.node.NewListItemPlacementValue.Bottom)
     run('--force')
     result['added'] = lines()[-1] == 'New at the end'
+    answers = [dict(at='2026-01-01T10:00:03.000Z', id='ts1', choice='keep', title='S\u00e9rie')]
     def save(*changes):
-        with open(path('page-changes.json'), 'w', encoding='utf-8') as f: json.dump(dict(app='plex-balancer', changes=list(changes)), f)
+        with open(path('page-changes.json'), 'w', encoding='utf-8') as f: json.dump(dict(app='plex-balancer', changes=list(changes), shows=answers), f)
     def waiting(): return json.load(open(path('page-changes.json'), encoding='utf-8'))['changes']
     remove = dict(at='2026-01-01T10:00:00.000Z', action='remove', text=hope)
     top = dict(at='2026-01-01T10:00:01.000Z', action='add', text='First Film 2020', place='top')
@@ -53,7 +56,24 @@ with tempfile.TemporaryDirectory() as data:
     note.unchecked[0].delete(); note.unchecked[-1].delete(); note.add(hope, False, gkeepapi.node.NewListItemPlacementValue.Bottom)
     code, out = run()
     result['page_applied'] = code == 0 and lines() == ['First Film 2020'] + [t for t in old if t != hope] + ['Last Film 2021']
+    result['review_kept'] = json.load(open(path('page-changes.json'), encoding='utf-8'))['shows'] == answers
     result['page_no_history'] = waiting() == [] and sorted(json.load(open(path('keep-sync.json')))) == ['Error', 'LastAttempt', 'LastSuccess', 'SyncedChange']
+    json.dump([dict(Text='Dark', TmdbId='70'), dict(Text='Dark 2017', TmdbId='70'), dict(Text='Severance 2022', TmdbId='95')], open(path('series-tmdb.json'), 'w', encoding='utf-8-sig'))
+    shows.add('Dark 2017', False, gkeepapi.node.NewListItemPlacementValue.Bottom)
+    movies = lines()
+    drop = dict(at='2026-01-01T10:00:04.000Z', action='remove', list='shows', text='Dark')
+    late = dict(at='2026-01-01T10:00:05.000Z', action='add', text='Late Film 2022', place='end')
+    save(drop, late)
+    shows.title = 'Other'
+    run()
+    result['show_waits'] = waiting() == [drop, late] and lines() == movies + ['Late Film 2022']
+    shows.title = 'S\u00e9ries'
+    count = len(syncs)
+    code, out = run()
+    result['show_removed'] = code == 0 and shows_list() == ['Severance 2022'] and [i.text for i in shows.unchecked] == ['Severance 2022'] and len(shows.checked) == 1 and len(syncs) > count and waiting() == [] and lines() == movies + ['Late Film 2022']
+    for i in list(shows.unchecked): i.delete()
+    for text in ('Dark', 'Severance 2022'): shows.add(text, False, gkeepapi.node.NewListItemPlacementValue.Bottom)
+    run('--force')
     note.add(hope, False, gkeepapi.node.NewListItemPlacementValue.Bottom)
     save(remove, top, end)
     run('--force')
@@ -74,6 +94,23 @@ with tempfile.TemporaryDirectory() as data:
     os.remove(path('filmes.txt'))
     code, out = run('--force')
     result['shows_text'] = code == 0 and shows_list() == ['Dark', 'Severance 2022', 'The Office 2001'] and 'ShowsError' not in json.load(open(path('keep-sync.json')))
+    series = keep.createList('S\u00e9ries', [(t, False) for t in ('Dark', 'Dark 2017', 'Guess', 'Wanted', 'Unknown')] + [('Old show', True)])
+    for n in keep.all():
+        if n.title == 'series': n.trash()
+    json.dump([dict(Text='Dark', TmdbId='70', InPlex=True, Shared=False), dict(Text='Dark 2017', TmdbId='70', InPlex=True, Shared=False), dict(Text='Guess', TmdbId='71', InPlex=True, Shared=True),
+        dict(Text='Wanted', TmdbId='72', InPlex=False, Shared=False)], open(path('series-tmdb.json'), 'w', encoding='utf-8-sig'))
+    count, old = len(syncs), shows_list()
+    code, out = run('--preview')
+    result['show_owned_preview'] = code == 0 and 'show in Plex, removed from the note: Dark' in out and len(syncs) == count and shows_list() == old
+    for i in list(series.unchecked): i.delete()
+    for t in ('Dark', 'Dark 2017', 'Guess', 'Wanted', 'Unknown'): series.add(t, False, gkeepapi.node.NewListItemPlacementValue.Bottom)
+    code, out = run('--force')
+    left = ['Guess', 'Wanted', 'Unknown']
+    result['show_owned'] = code == 0 and [i.text for i in series.unchecked] == left == shows_list() and len(series.checked) == 1 and len(syncs) > count
+    series.trash()
+    plain_note = keep.createNote('series', '- Dark\n\n* Wanted\nUnknown')
+    run('--force')
+    result['show_owned_text'] = plain_note.text == '\n* Wanted\nUnknown' and shows_list() == ['Wanted', 'Unknown']
     before = lines()
     def refused(): raise RuntimeError('BadAuthentication')
     with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding='utf-8')): keep_sync.main(['--data', data, '--force'], refused)
