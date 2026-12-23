@@ -2,14 +2,18 @@
 
 Ticks entries whose movie is in Plex (or was watched there) and repeated movies, keeping
 the highest copy, then writes the unticked entries in the note's order. It deletes or adds an
-entry only when the user pressed Remove or Add on the page. gkeepapi is unofficial: Google can break it.
+entry only when the user pressed Remove or Add on the page.
+
+Notes travel through keep.google.com in a hidden browser with its own profile, signed in once by
+hand. gkeepapi only provides the note objects; it never signs in. Google can change Keep and break this.
 
 The note "S\u00e9ries" (shows the user is only considering) is copied to series.txt. It only
 loses shows that are in Plex, unless the match is a guess, and shows removed on the page.
 """
-import argparse, contextlib, datetime, getpass, json, os, re, sys, unicodedata, uuid
+import argparse, contextlib, datetime, json, os, re, subprocess, sys, unicodedata, uuid
 
-SERVICE = 'plex-balancer-keep'
+KEEP_URL = 'https://keep.google.com/'
+closing = contextlib.ExitStack()
 
 
 def plain(text):
@@ -60,35 +64,68 @@ def write_text(path, text):
     os.replace(tmp, path)
 
 
-def connect():
-    import gkeepapi, keyring
-    saved = keyring.get_password(SERVICE, 'account')
-    if not saved:
-        raise RuntimeError('no saved Google token: run keep-sync.ps1 -Setup')
-    account = json.loads(saved)
+def browser_path():
+    """Chrome, or else Edge. The same one every time, since they cannot share a profile."""
+    for base in ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA'):
+        path = os.path.join(os.environ.get(base, ''), 'Google', 'Chrome', 'Application', 'chrome.exe')
+        if os.path.isfile(path):
+            return path
+    for base in ('PROGRAMFILES(X86)', 'PROGRAMFILES'):
+        path = os.path.join(os.environ.get(base, ''), 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+        if os.path.isfile(path):
+            return path
+    raise RuntimeError('neither Chrome nor Edge was found')
+
+
+def connect(data):
+    """Open Keep in the hidden browser and read the notes through the page's own connection."""
+    import gkeepapi
+    from playwright.sync_api import sync_playwright
+    profile = os.path.join(data, 'keep-browser')
+    if not os.path.isdir(profile):
+        raise RuntimeError('no Keep browser yet: run keep-sync.ps1 -Setup')
+    play = closing.enter_context(sync_playwright())
+    browser = play.chromium.launch_persistent_context(profile, executable_path=browser_path(), headless=True)
+    closing.callback(browser.close)
+    page = browser.pages[0] if browser.pages else browser.new_page()
+    seen = []
+    page.on('request', lambda r: seen.append(r) if r.method == 'POST' and re.search(r'/notes/v1/changes\b', r.url) else None)
+    page.goto(KEEP_URL, wait_until='domcontentloaded', timeout=60000)
+    for _ in range(90):
+        if seen or not page.url.startswith(KEEP_URL):
+            break
+        page.wait_for_timeout(500)
+    if not page.url.startswith(KEEP_URL):
+        raise RuntimeError('BadAuthentication')
+    if not seen:
+        raise RuntimeError('Keep opened but did not load its notes; its page may have changed')
+    first = seen[0]
+    headers = {k: v for k, v in first.all_headers().items() if not k.startswith(':') and k.lower() not in ('content-length', 'cookie', 'accept-encoding')}
+    about = json.loads(first.post_data)['requestHeader']
+
+    # The page asks for a newer format without the entries of a checklist; gkeepapi knows the older one.
+    def send(url, method, json):
+        answer = browser.request.post(first.url, headers=headers, data={**json, 'requestHeader': {**about, 'capabilities': json['requestHeader']['capabilities']}})
+        if answer.status in (401, 403):
+            raise RuntimeError('BadAuthentication')
+        if not answer.ok:
+            raise RuntimeError(f'Keep answered {answer.status}')
+        return answer.json()
+
     keep = gkeepapi.Keep()
-    keep.authenticate(account['email'], account['token'], device_id=account['device'])
+    keep._keep_api.send = send
+    keep.sync()
     return keep
 
 
-def setup():
-    import gpsoauth, keyring
-    print('This saves a Google token in Windows Credential Manager on this PC.\n'
-          'It gives broad access to your Google account. Never share it or paste it in a chat.\n'
-          'To revoke it: myaccount.google.com > Security > Your devices, sign the new device out.\n\n'
-          '1. Open a private browser window at https://accounts.google.com/EmbeddedSetup\n'
-          '2. Sign in and click "I agree". The page may then load forever: that is normal.\n'
-          '3. Press F12 > Application > Cookies > accounts.google.com, copy the value of oauth_token.\n'
-          '   It works once and expires within minutes.\n')
-    email = input('Google e-mail: ').strip()
-    cookie = getpass.getpass('oauth_token (hidden while you paste): ').strip()
-    device = uuid.uuid4().hex[:16]
-    answer = gpsoauth.exchange_token(email, cookie, device)
-    if 'Token' not in answer:
-        raise RuntimeError(f"Google refused the token ({answer.get('Error', 'unknown reason')}); get a new oauth_token and retry")
-    keyring.set_password(SERVICE, 'account', json.dumps({'email': email, 'token': answer['Token'], 'device': device}))
-    connect()
-    print('Done: Keep opened correctly. The next hourly run syncs, then once a day.')
+def setup(data):
+    profile = os.path.join(data, 'keep-browser')
+    print('A separate browser window opens. Sign in to Google there, wait until your notes show, then close it.\n'
+          'Its sign-in stays in playlist-data\\keep-browser on this PC: never share or copy that folder.', flush=True)
+    subprocess.run([browser_path(), f'--user-data-dir={os.path.abspath(profile)}', '--no-first-run', '--no-default-browser-check',
+                    '--disable-background-mode', KEEP_URL])
+    keep = connect(data)
+    print(f'Done: Keep opened correctly with {len(keep.all())} notes. The next hourly run syncs, then once a day.')
 
 
 def page_changes(data):
@@ -223,7 +260,7 @@ def sync_shows(keep, data, preview, changes=()):
                      + [f'  show in Plex, removed from the note: {t}' for t in in_plex])
 
 
-def main(argv=None, open_keep=connect):
+def main(argv=None, open_keep=None):
     p = argparse.ArgumentParser()
     p.add_argument('--data', required=True)
     p.add_argument('--title', default='Filmes')
@@ -234,7 +271,7 @@ def main(argv=None, open_keep=connect):
     sys.stdout.reconfigure(encoding='utf-8')
     if a.setup:
         try:
-            setup()
+            setup(a.data)
             # Forget earlier failures so the next watcher run syncs straight away.
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(a.data, 'keep-sync.json'))
@@ -259,7 +296,7 @@ def main(argv=None, open_keep=connect):
     try:
         opened = []
         def open_once():
-            opened.append(open_keep())
+            opened.append(open_keep() if open_keep else connect(a.data))
             return opened[0]
         lines, changes, text = sync(a.data, a.title, a.preview, open_once)
         print('\n'.join(lines))
@@ -283,7 +320,7 @@ def main(argv=None, open_keep=connect):
     except Exception as e:
         status['Error'] = f'{type(e).__name__}: {e}'[:300]
         if 'BadAuthentication' in status['Error']:
-            status['Error'] = 'Google no longer accepts the saved sign-in: run keep-sync.ps1 -Setup again'
+            status['Error'] = 'The hidden browser is signed out of Google: run keep-sync.ps1 -Setup again'
         print('Keep sync failed: ' + status['Error'])
         code = 1
     if not a.preview:
@@ -294,4 +331,6 @@ def main(argv=None, open_keep=connect):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    with closing:
+        code = main()
+    sys.exit(code)
