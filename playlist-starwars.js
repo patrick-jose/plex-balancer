@@ -2,7 +2,7 @@
 // browser and in page-changes.json until the hourly run has stored them.
 window.plexStarWars = (() => {
   const section = document.getElementById('starwars');
-  if (!section) return { read: () => [], start() { } };
+  if (!section) return { start() { } };
   const KEY = 'plex-balancer-starwars', applied = section.dataset.applied;
   const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
   const write = list => localStorage.setItem(KEY, JSON.stringify(list));
@@ -56,5 +56,5 @@ window.plexStarWars = (() => {
     document.getElementById('saga-count').textContent = `${done} of ${out} watched` + (minutes ? `, about ${minutes < 60 ? minutes + ' min' : Math.round(minutes / 60) + ' h'} to go` : '');
     section.querySelector('.head progress').value = done;
   };
-  return { read, start(save) { saved = save; draw(); } };
+  return { read, cutoff: applied, write: list => { write(list); draw(); }, start(save) { saved = save; draw(); } };
 })();

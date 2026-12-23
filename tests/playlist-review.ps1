@@ -93,6 +93,26 @@ try {
     Assert-True 'a picked show is considered even without the note' ($w.Items.Count -eq 1 -and $w.Items[0].Id -eq $ids[0].Substring(2) -and $w.Picked)
     Assert-True 'nothing is written to the note' (-not (Test-Path -LiteralPath $note))
 
+    # Movies are reviewed the same way, from their own list and with their own answers.
+    function Get-PlaylistMetadata {
+        param([string]$Path)
+        $id = [int]([regex]::Match($Path, '^movie/(\d+)').Groups[1].Value)
+        [pscustomobject]@{ title = "Film <$id>"; original_title = 'Outro'; original_language = 'pt'; release_date = $(if ($id -eq 1) { '2999-01-02' } else { '2011-05-06' }); runtime = 125; genres = @([pscustomobject]@{ name = 'Drama' }); overview = 'Plot'; poster_path = '/m.jpg'; imdb_id = "tt$id"
+            credits = [pscustomobject]@{ crew = @([pscustomobject]@{ job = 'Director'; name = 'Ana' }); cast = @([pscustomobject]@{ name = 'Bia' }, [pscustomobject]@{ name = 'Caio' }) } }
+    }
+    $filmList = Join-Path $tmp 'justwatch-movies.json'; $filmState = Join-Path $tmp 'review-movies.json'; $before = [IO.File]::ReadAllText($statePath)
+    [IO.File]::WriteAllText($filmList, (ConvertTo-Json -InputObject ([ordered]@{ app = 'plex-balancer-justwatch'; total = 6; movies = @(1..6 | ForEach-Object { [ordered]@{ id = "tm$_"; title = "Film $_"; year = 2011; path = "/br/filme/f-$_"; tmdbId = "$_"; imdbId = '' } }) }) -Depth 5))
+    [IO.File]::WriteAllText($changesPath, (ConvertTo-Json -InputObject ([ordered]@{ app = 'plex-balancer'; changes = @(); shows = @((& $event 50 $ids[3] 'remove')); movies = @((& $event 1 'tm5' 'keep' $true), (& $event 2 'tm6' 'remove')) }) -Depth 5))
+    $films = Get-PlaylistReview -Kind movies -ListPath $filmList -StatePath $filmState -ChangesPath $changesPath -Shows @([pscustomobject]@{ Ids = @('tmdb://2') }) -WatchedIds @('tmdb://3')
+    Assert-True 'movies have their own list and answers' ($films.Items.Count -eq 4 -and $films.Left -eq 4 -and $films.Kept[0].Id -eq 'tm5' -and $films.Removed[0].Id -eq 'tm6' -and [IO.File]::ReadAllText($statePath) -ceq $before)
+    Write-PlaylistDownloadList -Path $page -Review $r -MovieReview $films -Movies ([pscustomobject]@{ Missing = @([pscustomobject]@{ Title = 'Film 4'; Id = 'tmdb://4'; Query = 'Film 4'; Matched = $true; ReleaseDate = '2011-05-06'; Note = 'Film 4' }); Unreleased = 0 })
+    $filmText = [IO.File]::ReadAllText($page)
+    Assert-True 'both reviews share one area, with tabs' (([regex]::Matches($filmText, 'class="area" id="area-review"')).Count -eq 1 -and $filmText.Contains('id="review-tabs"') -and $filmText.Contains('<section id="review" ') -and $filmText.Contains('<section id="movie-review" '))
+    Assert-True 'a movie shows its year, length and people' ($filmText.Contains('2h05') -and $filmText.Contains('Directed by Ana, with Bia, Caio') -and $filmText.Contains('Film &lt;2&gt;') -and $filmText.Contains('Out 2999-01-02'))
+    Assert-True 'movies in Plex, watched or already listed say so' ($filmText.Contains('Already in your Plex library') -and $filmText.Contains('You watched it on Plex') -and $filmText.Contains('Already in your download list') -and ([regex]::Matches($filmText, ' data-known')).Count -eq 3)
+    Assert-True 'the script to paste by hand stays with the shows' (([regex]::Matches($filmText, 'id="(movie-)?review-copy"')).Count -eq 1)
+    & $answer @()
+
     $import = Join-Path $script:TestRoot 'justwatch-import.ps1'
     $left = @(1..60 | Where-Object { "ts$_" -ne $ids[1] -and "ts$_" -ne $ids[0] })
     & $save $left $export

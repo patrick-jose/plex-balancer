@@ -395,7 +395,7 @@ Set `downloadSearchUrl` in the private config to turn each entry into a search l
 `{query}` becomes the show and episode, such as `timberlake s01e04`. Leave it empty for
 plain text. The page is made to be opened in a browser and reloads itself every five minutes.
 
-The page is titled "What to watch next". Under storage and that title come the daily shows review,
+The page is titled "What to watch next". Under storage and that title come the daily review,
 movies, shows (episodes to download, the cycle, shows to consider) and Star Wars, in that order.
 
 The **Movies** section is built from `playlist-data/filmes.txt`: one movie per
@@ -405,18 +405,30 @@ That private file mirrors the unticked entries of the Google Keep note "Filmes".
 runs `keep-sync.ps1` before the playlist manager, and about once a day it ticks in Keep the
 movies that are in Plex (or were watched there) and repeated movies, keeping the highest
 copy, then copies the rest. It never deletes or reorders entries. Run `keep-sync.ps1 -Setup`
-once to save a Google token in Windows Credential Manager. It uses the unofficial `gkeepapi`
-library; if a sync fails, the old list stays and the page says so. A manual edit to
+once: it opens a separate browser window to sign in to Google. After that each sync opens
+keep.google.com hidden in that same browser profile, `playlist-data/keep-browser`, so there is no
+new sign-in for Google to warn about. Never copy or share that folder: it holds the sign-in. The
+unofficial `gkeepapi` library only provides the note objects. If a sync fails, the old list stays
+and the page says so. A manual edit to
 `filmes.txt` is replaced by the next sync: edit the note instead.
 A movie is listed while it is neither in Plex nor watched. Unreleased ones keep their place in
 the list with their release date, but do not take a slot in the current round. TMDb matches are saved in `playlist-data/filmes-tmdb.json`.
 Films not originally in English show both names, English and original; the search box finds
 either one, and the text of your note.
 
+**On other devices**: `page-server.ps1 -Setup`, once, serves the page to the home network at
+`http://<this PC>:8787`; run it without options to see the addresses. It adds the scheduled task
+`PlexBalancerPage`, which starts at sign-in, and a firewall rule for the local network only;
+`-Remove` undoes both. `page_server.py` gives out only the page, its icons and
+`page-changes.json`. There is no password: anyone on the network can add, remove and review. Each
+save merges with what other devices saved; of two answers about one title the last one counts. A
+device without connection to the PC keeps its changes and sends them later.
+
 **Remove** and **Add a movie** on the page also change the Keep note. The page writes them to
 `playlist-data/page-changes.json`; the next hourly run applies them to Keep, empties the file and
-rebuilds the page. Until then each change can be undone on the page. The browser (Chrome or Edge)
-asks for that file once, and may ask again for permission to write it. Remove deletes the entry,
+rebuilds the page. Until then each change can be undone on the page. Opened as a file, the browser
+(Chrome or Edge) asks for that file once, and may ask again for permission to write it; opened at
+its network address below, it never asks. Remove deletes the entry,
 and any repeat of it, from the note. No history is kept: `keep-sync.json` only notes the time of
 the last change applied.
 
@@ -456,6 +468,14 @@ more. "Not sure" brings a show back after
 all others; "Consider next" keeps it and adds it to the shows to consider, without changing the
 Keep note. Answers travel in `page-changes.json` and are kept for good in `review.json`. Each run
 prepares up to 30 more shows, 90 at most, so TMDb and OMDb are asked about few shows at a time.
+
+The review has two tabs, **Shows** and **Movies**, each with its own 15 a day. Movies come from the
+JustWatch watchlist (4225 at first) and work the same way, with their own files:
+`justwatch-movies.json`, `review-movies.json` and `justwatch-movies-sync.json`. Instead of "Consider
+next" they have "Add to downloads", which adds the movie at the end of the Keep note "Filmes", like
+**Add last**. JustWatch pages through about 2000 titles at most, so the movies are read by release
+year; the few without a year are not listed. Movies need the automatic sync below: the script to
+paste by hand only knows the shows.
 
 JustWatch has no public access to lists, so the user pastes `justwatch-export.js` in the browser
 console of the signed-in list (`justwatch.com/br/lists/tv-show-tracking`). It saves

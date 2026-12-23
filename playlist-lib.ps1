@@ -551,7 +551,7 @@ function Get-PlaylistDriveSpace {
 }
 
 function Write-PlaylistDownloadList {
-    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '', $Shows = $null, $Review = $null, $StarWars = $null, $Cycle = $null)
+    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '', $Shows = $null, $Review = $null, $StarWars = $null, $Cycle = $null, $MovieReview = $null)
     $items = @($DownloadItems | Sort-Object Show, Season, Episode)
     # Never sort these: the order of the user's note is their download priority.
     $movieItems = @(if ($Movies) { $Movies.Missing })
@@ -611,7 +611,13 @@ function Write-PlaylistDownloadList {
     $openArea = { param($Area, $Name, $Id = "area-$Area") "<div class=`"area`" id=`"$Id`" data-area=`"$Area`" role=`"region`" aria-label=`"$Name`"><div class=`"area-name`">$(& $icon $Area)<h2>$Name</h2></div>" }
 
     $candidates = @(if ($Shows) { $Shows.Items })
-    if ($Review) { $body += (& $openArea 'review' 'Daily shows review') + (Get-PlaylistReviewSection -Review $Review -ConsideredIds @($candidates | ForEach-Object Id) -Encode $encode -Poster $poster -Scores $scores) + '</div>' }
+    if ($Review -or $MovieReview) {
+        $body += & $openArea 'review' $(if ($Review -and $MovieReview) { 'Daily review' } elseif ($Review) { 'Daily shows review' } else { 'Daily movies review' })
+        if ($Review -and $MovieReview) { $body += '<div class="review-tabs" id="review-tabs" role="group" aria-label="What to review"></div>' }
+        if ($Review) { $body += Get-PlaylistReviewSection -Review $Review -ConsideredIds @($candidates | ForEach-Object Id) -Encode $encode -Poster $poster -Scores $scores }
+        if ($MovieReview) { $body += Get-PlaylistReviewSection -Review $MovieReview -ConsideredIds @($movieItems | ForEach-Object { ([string]$_.Id).Replace('tmdb://', '') }) -Encode $encode -Poster $poster -Scores $scores }
+        $body += '</div>'
+    }
 
     # Shown first in the Shows area: they can be downloaded at any time, light or no light.
     $episodes = @()
@@ -716,7 +722,7 @@ function Write-PlaylistDownloadList {
     if ($StarWars) { $body += (& $openArea 'starwars' 'Star Wars') + (Get-PlaylistStarWarsSection -Saga $StarWars -SearchUrl $SearchUrl -Encode $encode -Poster $poster -Scores $scores) + '</div>' }
     # In the order of the page, each in the color of its area.
     $jumps = @(
-        if ($Review) { , @('review', '#area-review', 'Daily review') }
+        if ($Review -or $MovieReview) { , @('review', '#area-review', 'Daily review') }
         if ($Movies) { , @('movies', '#area-movies', 'Movies') }
         if ($hasSeries) { , @('series', '#area-series', 'Shows') }
         if ($StarWars) { , @('starwars', '#area-starwars', 'Star Wars') }
@@ -770,7 +776,7 @@ header p, .head p, .date, .facts, footer { margin: 0; color: var(--muted); }
 .area-name { display: flex; align-items: center; gap: 14px; margin: 0 -24px 24px; padding: 12px 24px; background: color-mix(in srgb, var(--tint) 24%, var(--bg)); border-radius: 15px 15px 0 0; }
 .area-name h2 { font-size: 30px; }
 /* The review needs its script; without it there is nothing to show. */
-.area:has(> #review[hidden]) { display: none; }
+.area:has(> .review-box):not(:has(> .review-box:not([hidden]))) { display: none; }
 .area svg, nav svg { flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .area-name + section > .head, .area-name + .board .round > .head, .area-name + .board #later > .head { margin-top: 0; }
 nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 12px; }
@@ -984,7 +990,7 @@ footer p { margin: 0 0 4px; }
   setInterval(() => { if (!plexReview.busy() && !(find && find.value) && !(add && add.value)) location.reload(); }, 300000);
 
   // A page cannot write to Keep, so changes wait in playlist-data/page-changes.json until
-  // keep_sync.py applies them on the next hourly run. The browser needs that file chosen once.
+  // keep_sync.py applies them on the next hourly run. Opened as a file, the browser needs it chosen once.
   if (!add) return;
   const edit = document.getElementById('edit'), told = document.getElementById('told'), pending = document.getElementById('pending');
   const films = [...document.querySelectorAll('[data-note]')].filter(f => f.dataset.note);
@@ -1003,27 +1009,88 @@ footer p { margin: 0 0 4px; }
   });
   const path = decodeURIComponent(location.pathname).replace(/^\//, '').replace(/[^/]*$/, 'playlist-data/page-changes.json').replaceAll('/', '\\');
   const mine = async file => { try { return JSON.parse(await (await file.getFile()).text()).app === 'plex-balancer'; } catch { return false; } };
+  // From another device, or at this PC's own address, page_server.py reads and writes the file.
+  const remote = location.protocol !== 'file:', KINDS = ['changes', 'shows', 'movies', 'starwars'];
   let file, queue = Promise.resolve();
   const unsaved = document.getElementById('unsaved'), why = unsaved.querySelector('span'), saveNow = unsaved.querySelector('button');
+  const stores = {
+    changes: { read, cutoff: edit.dataset.synced, write: list => { localStorage.setItem('plex-balancer-changes', JSON.stringify(list)); show(); } },
+    shows: plexReview.shows, movies: plexReview.movies, starwars: plexStarWars.read && plexStarWars
+  };
+  const key = e => [e.at, e.id || e.text, e.action].join(' '), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // What changed here since base, applied to theirs. Of several answers about one title the last one counts.
+  const merge = (base, mine, theirs) => {
+    const before = new Set(base), here = new Set(mine.map(key)), all = new Map();
+    const kept = [...theirs.filter(e => !before.has(key(e)) || here.has(key(e))), ...mine.filter(e => !before.has(key(e)))];
+    for (const e of kept.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)) all.set(e.id || key(e), e);
+    return [...all.values()];
+  };
+  const fetchFile = async () => {
+    if (!remote) return { text: await (await file.getFile()).text(), now: Date.now() };
+    const answer = await fetch('/changes', { cache: 'no-store' });
+    if (!answer.ok) throw 0;
+    return { text: await answer.text(), tag: answer.headers.get('ETag'), now: +answer.headers.get('X-Now') };
+  };
+  // False when another device was faster.
+  const writeFile = async (text, tag) => {
+    if (remote) {
+      const answer = await fetch('/changes', { method: 'PUT', headers: { 'If-Match': tag }, body: text });
+      if (!answer.ok && answer.status !== 412) throw 0;
+      return answer.ok;
+    }
+    const out = await file.createWritable();
+    await out.write(text);
+    await out.close();
+    return true;
+  };
+  const exchange = async () => {
+    const { text, tag, now } = await fetchFile();
+    let old = {}, base = {};
+    try { old = JSON.parse(text) || {}; } catch { }
+    try { base = JSON.parse(localStorage.getItem('plex-balancer-base')) || {}; } catch { }
+    const next = { app: 'plex-balancer' }, sent = {};
+    for (const kind of KINDS) {
+      const store = stores[kind], theirs = old[kind] || [];
+      if (!store) { next[kind] = theirs; continue; }
+      const fresh = theirs.filter(e => e.at > store.cutoff), known = new Set([...base[kind] || [], ...fresh.map(key)]);
+      // New answers get their time here, so one from a device that was offline or has a wrong clock is not skipped.
+      let at = Math.max(now, ...[store.cutoff, ...fresh.map(e => e.at)].map(t => (Date.parse(t) || 0) + 1));
+      const mine = store.read().map(e => known.has(key(e)) ? e : { ...e, at: new Date(at++).toISOString() });
+      if (!same(mine, store.read())) store.write(mine);
+      sent[kind] = mine.map(key);
+      next[kind] = merge(base[kind] || [], mine, fresh);
+    }
+    if (KINDS.some(kind => !same(next[kind], old[kind] || [])) && !await writeFile(JSON.stringify(next, null, 2) + '\n', tag)) return false;
+    for (const kind of KINDS) {
+      if (!stores[kind]) continue;
+      // Something may have been pressed meanwhile; the next save sends it.
+      const list = merge(sent[kind], stores[kind].read(), next[kind]);
+      if (!same(list, stores[kind].read())) stores[kind].write(list);
+      base[kind] = next[kind].map(key);
+    }
+    localStorage.setItem('plex-balancer-base', JSON.stringify(base));
+    return true;
+  };
   const save = async () => {
     try {
-      if (!file || await file.requestPermission({ mode: 'readwrite' }) !== 'granted') throw 0;
-      const out = await file.createWritable();
-      await out.write(JSON.stringify({ app: 'plex-balancer', changes: read(), shows: plexReview.read(), starwars: plexStarWars.read() }, null, 2) + '\n');
-      await out.close();
+      if (!remote && (!file || await file.requestPermission({ mode: 'readwrite' }) !== 'granted')) throw 0;
+      let tries = 6;
+      while (!await exchange()) if (!--tries) throw 0;
       unsaved.hidden = true;
     }
     catch {
-      why.textContent = !window.showOpenFilePicker ? 'Not saved: this needs Chrome or Edge.'
+      const can = remote || !!window.showOpenFilePicker;
+      why.textContent = remote ? 'Not saved yet: the PC did not answer. Your changes wait on this device.'
+        : !can ? 'Not saved: this needs Chrome or Edge.'
         : file ? 'Not saved: the browser needs your permission to write page-changes.json.'
         : 'Not saved yet. Choose this file once, so the page can write to it: ' + path;
-      saveNow.hidden = !window.showOpenFilePicker;
-      saveNow.textContent = file ? 'Save' : 'Choose file';
+      saveNow.hidden = !can;
+      saveNow.textContent = remote ? 'Try again' : file ? 'Save' : 'Choose file';
       unsaved.hidden = false;
     }
   };
   saveNow.onclick = async () => {
-    if (!file) {
+    if (!remote && !file) {
       try {
         const [chosen] = await showOpenFilePicker({ id: 'changes', types: [{ description: 'page-changes.json', accept: { 'application/json': ['.json'] } }] });
         if (!await mine(chosen)) { why.textContent = 'That is another file. Choose ' + path; return; }
@@ -1032,7 +1099,7 @@ footer p { margin: 0 0 4px; }
       }
       catch { return; }
     }
-    await save();
+    await (queue = queue.then(save));
   };
   const change = list => {
     localStorage.setItem('plex-balancer-changes', JSON.stringify(list));
@@ -1112,12 +1179,15 @@ footer p { margin: 0 0 4px; }
   for (const card of wanted) {
     card.querySelector('.acts').append(button('Remove', card.querySelector('.title').textContent, () => put({ action: 'remove', list: 'shows', text: card.dataset.listed })));
   }
+  const has = text => {
+    const same = s => s.toLowerCase() === text.toLowerCase();
+    return films.some(f => !f.classList.contains('gone') && (same(f.dataset.note) || same(f.querySelector('.title').textContent))) || read().some(c => c.action === 'add' && same(c.text));
+  };
   document.getElementById('adder').onsubmit = event => {
     event.preventDefault();
-    const text = add.value.trim().replace(/\s+/g, ' '), same = s => s.toLowerCase() === text.toLowerCase();
+    const text = add.value.trim().replace(/\s+/g, ' ');
     if (!text) return;
-    const listed = films.some(f => !f.classList.contains('gone') && (same(f.dataset.note) || same(f.querySelector('.title').textContent)));
-    told.textContent = listed || read().some(c => c.action === 'add' && same(c.text)) ? 'Already on your list.' : '';
+    told.textContent = has(text) ? 'Already on your list.' : '';
     if (told.textContent) return;
     put({ action: 'add', text, place: event.submitter && event.submitter.value === 'top' ? 'top' : 'end' });
     add.value = '';
@@ -1125,15 +1195,18 @@ footer p { margin: 0 0 4px; }
   // The sync applied everything up to this moment, and this page was built after it.
   localStorage.setItem('plex-balancer-changes', JSON.stringify(read().filter(c => c.at > edit.dataset.synced)));
   show();
-  plexReview.start(() => { queue = queue.then(save); });
+  plexReview.start(() => { queue = queue.then(save); }, {
+    add: text => { if (!has(text)) put({ action: 'add', text, place: 'end', by: 'review' }); },
+    // Only what the review itself added, and only until the hourly run.
+    cancel: text => { const left = read().filter(c => !(c.by === 'review' && c.text === text)); if (left.length < read().length) change(left); }
+  });
   plexStarWars.start(() => { queue = queue.then(save); });
-  // Changes that never reached the file are offered again.
-  store(files => files.get('changes')).catch(() => {}).then(async found => {
+  // Bring in what other devices changed, and offer again what never reached the file.
+  if (remote) queue = queue.then(save);
+  else store(files => files.get('changes')).catch(() => {}).then(async found => {
     file = found;
-    if (!read().length && !plexReview.read().length && !plexStarWars.read().length) return;
-    let saved = '';
-    try { const old = JSON.parse(await (await file.getFile()).text()); saved = JSON.stringify([old.changes, old.shows || [], old.starwars || []]); } catch { }
-    if (saved !== JSON.stringify([read(), plexReview.read(), plexStarWars.read()])) await save();
+    const waiting = KINDS.some(kind => stores[kind] && stores[kind].read().length);
+    if (waiting || file && await file.queryPermission({ mode: 'readwrite' }) === 'granted') queue = queue.then(save);
   });
 })();
 '@

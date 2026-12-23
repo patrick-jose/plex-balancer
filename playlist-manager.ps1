@@ -662,6 +662,17 @@ try {
             }
         }
         catch { Write-Warning "The daily review was not fully updated: $($_.Exception.Message)" }
+        $movieReview = $null
+        try {
+            $movieReview = Get-PlaylistReview -Kind movies -ListPath (Join-Path $script:PlaylistData 'justwatch-movies.json') -StatePath (Join-Path $script:PlaylistData 'review-movies.json') -ChangesPath (Join-Path $script:PlaylistData 'page-changes.json') `
+                -Shows @($library | Where-Object Type -eq 'movie') -WatchedIds $watchedMovieIds
+            if ($movieReview) {
+                if ($movieReview.Failed) { Write-Warning "TMDb could not be reached for $($movieReview.Failed) movie(s) of the daily review; retrying next run." }
+                $movieReviewFailure = Add-PlaylistRatings -Movies $movieReview.Items -CachePath (Join-Path $script:PlaylistData 'ratings.json') -ApiKey ([string](Get-PlaylistProp $script:PlaylistCfg 'omdbApiKey' ''))
+                if ($movieReviewFailure) { Write-Warning $movieReviewFailure }
+            }
+        }
+        catch { Write-Warning "The daily review of movies was not fully updated: $($_.Exception.Message)" }
         # Shows the user is only considering: facts, scores and headlines to help choose.
         $wantedShows = $null
         try {
@@ -708,7 +719,7 @@ try {
         if (-not (Test-Path -LiteralPath $changesPath)) { [IO.File]::WriteAllText($changesPath, "{`"app`": `"plex-balancer`", `"changes`": []}`n") }
         Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems `
             -SearchUrl ([string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' '')) -Movies $wantedMovies -MovieNote $movieNote -Round $movieRound -Drives $driveSpace `
-            -MovieStartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)) -SyncedChange $syncedChange -Shows $wantedShows -Review $review -StarWars $starWars `
+            -MovieStartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)) -SyncedChange $syncedChange -Shows $wantedShows -Review $review -MovieReview $movieReview -StarWars $starWars `
             -Cycle ([pscustomobject]@{ Number = $newRounds.NextCycleNumber; Filled = @($newRounds.CycleConsumed).Count; Size = [int]$script:PlaylistCfg.rotationSize; Needed = [int](Get-PlaylistProp $newRounds 'NeededShows' 0) })
     }
 

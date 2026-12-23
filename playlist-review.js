@@ -1,20 +1,24 @@
-// The daily review on the download page (see playlist-review.ps1). Answers wait in this browser
+// The daily reviews, of shows and of movies, on the download page (see playlist-review.ps1). Answers wait in this browser
 // and in page-changes.json until the hourly run has stored them.
 window.plexReview = (() => {
-  const section = document.getElementById('review');
-  if (!section) return { read: () => [], busy: () => false, start() { } };
   const DAILY = 15;
-  const get = id => document.getElementById('review-' + id);
+  // The page's own list of movies to download, given by start().
+  let films = { add() { }, cancel() { } };
+const reviewOf = (prefix, ofMovies, changed) => {
+  const section = document.getElementById(prefix);
+  if (!section) return null;
+  const noun = ofMovies ? 'movie' : 'show', key = 'plex-balancer-review' + (ofMovies ? '-movies' : '');
+  const get = id => document.getElementById(prefix + '-' + id);
   const data = JSON.parse(get('data').textContent);
   const load = (key, other) => { try { return JSON.parse(localStorage.getItem(key)) || other; } catch { return other; } };
-  const read = () => load('plex-balancer-review', []);
-  const write = list => localStorage.setItem('plex-balancer-review', JSON.stringify(list));
+  const read = () => load(key, []);
+  const write = list => localStorage.setItem(key, JSON.stringify(list));
   // Everything up to this moment is already part of the page.
   write(read().filter(e => e.at > data.applied));
 
   const shows = new Map(), base = new Map();
   const cards = [...section.querySelectorAll('[data-review]')];
-  for (const card of cards) shows.set(card.dataset.review, { title: card.querySelector('.title').textContent });
+  for (const card of cards) shows.set(card.dataset.review, { title: card.querySelector('.title').textContent, year: +card.dataset.year || 0 });
   for (const kind of ['kept', 'removed']) {
     for (const s of data[kind]) {
       shows.set(s.id, s);
@@ -28,8 +32,8 @@ window.plexReview = (() => {
     return now;
   };
   const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-'); };
-  const day = () => { const d = load('plex-balancer-review-day', {}); return d.day === today() ? d : { day: today(), done: 0, goal: DAILY }; };
-  const setDay = d => localStorage.setItem('plex-balancer-review-day', JSON.stringify(d));
+  const day = () => { const d = load(key + '-day', {}); return d.day === today() ? d : { day: today(), done: 0, goal: DAILY }; };
+  const setDay = d => localStorage.setItem(key + '-day', JSON.stringify(d));
 
   let saved = () => { }, touched = 0;
   const undo = [];
@@ -39,13 +43,14 @@ window.plexReview = (() => {
     const at = new Date(Math.max(Date.now(), last ? Date.parse(last) + 1 : 0)).toISOString();
     write([...list.filter(e => e.id !== id), { at, id, title: shows.get(id).title, choice, next }]);
     touched = Date.now();
+    if (ofMovies) films[next ? 'add' : 'cancel']((shows.get(id).title + ' ' + (shows.get(id).year || '')).trim());
     draw();
     saved();
   };
   const focus = () => { const at = cards.find(c => !c.hidden) || get('done'); at.focus({ preventScroll: true }); };
   const answer = (choice, next) => {
     const card = cards.find(c => !c.hidden);
-    if (!card) return;
+    if (!card || next && 'known' in card.dataset) return;
     const d = day();
     d.done++;
     setDay(d);
@@ -75,9 +80,9 @@ window.plexReview = (() => {
     node.onclick = action;
     return node;
   };
-  const answers = [['Keep', 'keep'], ['Consider next', 'keep', true], ['Remove', 'remove'], ['Not sure', 'later']];
+  const answers = [['Keep', 'keep'], [ofMovies ? 'Add to downloads' : 'Consider next', 'keep', true], ['Remove', 'remove'], ['Not sure', 'later']];
   for (const card of cards) {
-    card.querySelector('.choose').append(...answers.map(([label, choice, next]) => {
+    card.querySelector('.choose').append(...answers.filter(a => !(a[2] && 'known' in card.dataset)).map(([label, choice, next]) => {
       const node = button(label, shows.get(card.dataset.review).title, () => answer(choice, next));
       node.dataset.choice = next ? 'next' : choice;
       return node;
@@ -90,7 +95,7 @@ window.plexReview = (() => {
     box.querySelector('ul').replaceChildren(...list.map(([id, c]) => {
       const s = shows.get(id), row = make('li', '', ''), what = make('div', 'what', ''), acts = make('div', 'acts', '');
       what.append(make('span', 'title', s.title + (s.year ? ` (${s.year})` : '')));
-      if (c.next) what.append(make('span', 'facts', 'In Shows to consider'));
+      if (c.next) what.append(make('span', 'facts', ofMovies ? 'Added to your download list' : 'In Shows to consider'));
       acts.append(...tools(id, c, s.title));
       row.append(what, acts);
       return row;
@@ -99,7 +104,8 @@ window.plexReview = (() => {
   const lists = now => {
     const of = choice => [...now].filter(([id, c]) => c.choice === choice && shows.has(id)).sort((a, b) => shows.get(a[0]).title.localeCompare(shows.get(b[0]).title));
     rows(get('kept'), of('keep'), (id, c, name) => [
-      button(c.next ? 'Stop considering' : 'Consider next', name, () => put(id, 'keep', !c.next)),
+      // Once in the download list, a movie is removed there.
+      ...ofMovies && c.next ? [] : [button(ofMovies ? 'Add to downloads' : c.next ? 'Stop considering' : 'Consider next', name, () => put(id, 'keep', !c.next))],
       button('Remove', name, () => put(id, 'remove')), button('Review again', name, () => put(id, 'clear'))]);
     rows(get('removed'), of('remove'), (id, c, name) => [button('Keep instead', name, () => put(id, 'keep')), button('Review again', name, () => put(id, 'clear'))]);
   };
@@ -115,19 +121,20 @@ window.plexReview = (() => {
     for (const card of cards) card.hidden = finished || card !== open[0];
     const end = get('done');
     end.hidden = !finished && open.length > 0;
-    end.querySelector('strong').textContent = !left ? 'The whole list is reviewed' : finished ? 'Done for today' : 'No more shows ready';
-    end.querySelector('p').textContent = !left ? 'Nothing is left to decide.' : finished ? `${left} shows are left. ` + (open.length ? `See you tomorrow, or go on with ${Math.min(DAILY, open.length)} more now.` : 'The next hourly run prepares more, if you want to go on today.') : 'The next hourly run prepares more.';
+    end.querySelector('strong').textContent = !left ? 'The whole list is reviewed' : finished ? 'Done for today' : `No more ${noun}s ready`;
+    end.querySelector('p').textContent = !left ? 'Nothing is left to decide.' : finished ? `${left} ${noun}s are left. ` + (open.length ? `See you tomorrow, or go on with ${Math.min(DAILY, open.length)} more now.` : 'The next hourly run prepares more, if you want to go on today.') : 'The next hourly run prepares more.';
     end.querySelector('button').hidden = !finished || !open.length;
     get('undo').hidden = !undo.length;
-    get('copy').disabled = !removed;
+    if (get('copy')) get('copy').disabled = !removed;
     lists(now);
+    changed();
   };
   // Beside the card there is room for both lists.
   if (matchMedia('(min-width: 1700px)').matches) for (const kind of ['kept', 'removed']) get(kind).open = true;
   get('done').querySelector('button').onclick = () => { const d = day(); d.goal = d.done + DAILY; setDay(d); touched = Date.now(); draw(); focus(); };
   get('undo').onclick = back;
   for (const kind of ['kept', 'removed']) get(kind).ontoggle = () => lists(choices());
-  get('copy').onclick = async () => {
+  if (get('copy')) get('copy').onclick = async () => {
     const list = [...choices()].filter(([, c]) => c.choice === 'remove').map(([id]) => ({ id, title: shows.get(id).title }));
     const told = get('removed').querySelector('[role=status]');
     const text = data.script.replace('/*REMOVE*/[]', () => JSON.stringify(list));
@@ -145,13 +152,41 @@ window.plexReview = (() => {
   };
   section.addEventListener('keydown', event => {
     if (event.ctrlKey || event.altKey || event.metaKey || event.repeat || event.target.closest('details')) return;
-    const act = { k: () => answer('keep'), c: () => answer('keep', true), r: () => answer('remove'), n: () => answer('later'), u: back }[event.key.toLowerCase()];
+    const act = { k: () => answer('keep'), [ofMovies ? 'd' : 'c']: () => answer('keep', true), r: () => answer('remove'), n: () => answer('later'), u: back }[event.key.toLowerCase()];
     if (act) { event.preventDefault(); act(); }
   });
+  return { section, name: ofMovies ? 'Movies' : 'Shows', read, day, cutoff: data.applied, write: list => { write(list); draw(); }, touched: () => touched, start(save) { saved = save; draw(); } };
+};
+
+  const tabs = document.getElementById('review-tabs');
+  const label = () => {
+    if (tabs) reviews.forEach((r, i) => { const d = r.day(); tabs.children[i].querySelector('span').textContent = `${d.done} of ${d.goal}`; });
+  };
+  const shows = reviewOf('review', false, () => label()), movies = reviewOf('movie-review', true, () => label());
+  const reviews = [shows, movies].filter(Boolean);
+  const pick = review => {
+    for (const r of reviews) r.section.hidden = r !== review;
+    if (tabs) reviews.forEach((r, i) => tabs.children[i].setAttribute('aria-pressed', r === review));
+  };
+  if (tabs) {
+    tabs.append(...reviews.map(r => {
+      const tab = Object.assign(document.createElement('button'), { type: 'button', textContent: r.name });
+      tab.append(document.createElement('span'));
+      tab.onclick = () => { sessionStorage.setItem('plex-balancer-review-tab', r.name); pick(r); };
+      return tab;
+    }));
+  }
   return {
-    read,
+    // Absent when that review is not on the page.
+    shows, movies,
     // The page must not reload in the middle of a review.
-    busy: () => Date.now() - touched < 600000,
-    start(save) { saved = save; section.hidden = false; draw(); }
+    busy: () => reviews.some(r => Date.now() - r.touched() < 600000),
+    start(save, list) {
+      films = list;
+      for (const r of reviews) r.start(save);
+      const open = r => { const d = r.day(); return d.done < d.goal; };
+      // The tab used last, or the first one not finished today.
+      if (reviews.length) pick(reviews.find(r => r.name === sessionStorage.getItem('plex-balancer-review-tab')) || reviews.find(open) || reviews[0]);
+    }
   };
 })();
