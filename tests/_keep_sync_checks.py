@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory() as data:
     texts = ['Zulu 1964', hope, 'In Plex 2020', 'Alpha', 'Seen 2001', 'Hope / Hopeu 2026', 'alpha', 'Unmatched', 'zulu', 'Last One']
     note = keep.createList('Filmes', [(t, False) for t in texts] + [('Old one', True)])
     keep.createList('Outra', [('Alpha', False)])
+    shows = keep.createList('S\u00e9ries', [('Dark', False), ('Dark', False), ('Severance 2022', False), ('Seen show', True)])
     json.dump([
         dict(Text='In Plex 2020', TmdbId='1', File='a.mkv', Watched=False),
         dict(Text='Seen 2001', TmdbId='2', File='', Watched=True),
@@ -31,6 +32,8 @@ with tempfile.TemporaryDirectory() as data:
     code, out = run()
     result['order'] = code == 0 and lines() == ['Zulu 1964', hope, 'Alpha', 'Unmatched', 'Last One']
     result['ticks'] = sorted(i.text for i in note.checked) == sorted(['In Plex 2020', 'Seen 2001', 'Hope / Hopeu 2026', 'alpha', 'zulu', 'Old one']) and len(syncs) == 1
+    def shows_list(): return open(path('series.txt'), encoding='utf-8').read().splitlines()
+    result['shows'] = shows_list() == ['Dark', 'Severance 2022'] and len(shows.items) == 4 and len(shows.checked) == 1
     result['nothing_else'] = len(note.items) == 11
     result['interval'] = run() == (0, '')
     note.add('New at the end', False, gkeepapi.node.NewListItemPlacementValue.Bottom)
@@ -59,10 +62,22 @@ with tempfile.TemporaryDirectory() as data:
     code, out = run()
     result['page_damaged'] = code == 1 and lines()[-1] == hope
     save()
+    shows.trash()
+    code, out = run('--force')
+    result['shows_missing'] = 'shows were not read' in out and shows_list() == ['Dark', 'Severance 2022'] and 'ShowsError' in json.load(open(path('keep-sync.json')))
     before = lines()
     for i in note.unchecked[1:]: i.checked = True
     code, out = run('--force')
     result['short'] = code == 1 and lines() == before and 'nothing was changed' in out
+    keep.createNote('series', '- Dark\n\n* Severance 2022\nThe Office 2001')
+    note.unchecked[0].checked = False
+    os.remove(path('filmes.txt'))
+    code, out = run('--force')
+    result['shows_text'] = code == 0 and shows_list() == ['Dark', 'Severance 2022', 'The Office 2001'] and 'ShowsError' not in json.load(open(path('keep-sync.json')))
+    before = lines()
+    def refused(): raise RuntimeError('BadAuthentication')
+    with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding='utf-8')): keep_sync.main(['--data', data, '--force'], refused)
+    result['sign_in'] = '-Setup' in json.load(open(path('keep-sync.json')))['Error']
     def broken(): raise RuntimeError('offline')
     with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding='utf-8')):
         code = keep_sync.main(['--data', data, '--force'], broken)

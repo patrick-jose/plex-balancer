@@ -3,6 +3,8 @@
 Ticks entries whose movie is in Plex (or was watched there) and repeated movies, keeping
 the highest copy, then writes the unticked entries in the note's order. It deletes or adds an
 entry only when the user pressed Remove or Add on the page. gkeepapi is unofficial: Google can break it.
+
+The note "S\u00e9ries" (shows the user is only considering) is copied to series.txt and never changed.
 """
 import argparse, contextlib, datetime, getpass, json, os, re, sys, unicodedata, uuid
 
@@ -168,6 +170,26 @@ def sync(data, title, preview, open_keep):
     return lines, changes[-1]['at'] if changes else '', text
 
 
+def sync_shows(keep, data, preview):
+    """Copy the unticked shows to series.txt. This note is only ever read."""
+    notes = [n for n in keep.all() if plain(n.title) == 'series' and not n.trashed and not n.archived]
+    if len(notes) != 1:
+        raise RuntimeError(f"expected one note titled 'S\u00e9ries' in Keep, found {len(notes)}")
+    texts = [i.text for i in notes[0].unchecked] if hasattr(notes[0], 'unchecked') else notes[0].text.splitlines()
+    rows = list(dict.fromkeys(t for t in (clean(re.sub(r'^\s*[-*\u2022]\s+', '', t)) for t in texts) if t))
+    path = os.path.join(data, 'series.txt')
+    try:
+        with open(path, encoding='utf-8-sig') as f:
+            old = [line.strip() for line in f if line.strip()]
+    except FileNotFoundError:
+        old = []
+    if len(rows) * 2 < len(old):
+        raise RuntimeError(f'Keep returned only {len(rows)} shows for a list of {len(old)}; the old list was kept')
+    if rows != old and not preview:
+        write_text(path, '\n'.join(rows) + '\n')
+    return f'  shows to consider: {len(rows)}'
+
+
 def main(argv=None, open_keep=connect):
     p = argparse.ArgumentParser()
     p.add_argument('--data', required=True)
@@ -202,15 +224,28 @@ def main(argv=None, open_keep=connect):
     status['LastAttempt'] = now.isoformat()
     synced = ''
     try:
-        lines, synced, text = sync(a.data, a.title, a.preview, open_keep)
+        opened = []
+        def open_once():
+            opened.append(open_keep())
+            return opened[0]
+        lines, synced, text = sync(a.data, a.title, a.preview, open_once)
         print('\n'.join(lines))
         status.update(LastSuccess=now.isoformat(), Error='')
+        status.pop('ShowsError', None)
+        # The movies are already synced: a problem with this note must not fail them.
+        try:
+            print(sync_shows(opened[0], a.data, a.preview))
+        except Exception as e:
+            status['ShowsError'] = f'{type(e).__name__}: {e}'[:300]
+            print('  shows were not read: ' + status['ShowsError'])
         if synced:
             # The page drops its waiting changes up to here once it is rebuilt.
             status['SyncedChange'] = synced
         code = 0
     except Exception as e:
         status['Error'] = f'{type(e).__name__}: {e}'[:300]
+        if 'BadAuthentication' in status['Error']:
+            status['Error'] = 'Google no longer accepts the saved sign-in: run keep-sync.ps1 -Setup again'
         print('Keep sync failed: ' + status['Error'])
         code = 1
     if not a.preview:

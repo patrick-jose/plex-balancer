@@ -424,6 +424,17 @@ metadata service through the server's own Plex token. The site's icons are kept 
 `playlist-data/ratings.json`. Rotten Tomatoes has no scores for single episodes.
 Each score opens its page on that site; without an exact Rotten Tomatoes address, a search.
 
+**Shows to consider** comes from the Keep note "Séries": candidates, not a download list, so the
+order means nothing and the note is only read, never ticked or edited. `playlist-series.ps1`
+gathers for each show whether it is finished, canceled or has a new season (TMDb), its scores,
+hours to watch, trailer, and recent headlines (Google News, a few shows per run, about once a day
+each). A change such as a new season date or a cancellation is listed on top for 45 days. Shows
+already in Plex are only named. When several shows share a name, add the year in the note.
+The next episode to watch comes from the user's Plex account, which remembers watched episodes
+of shows no longer on the server. That record can have gaps, so it is the episode after the
+furthest watched one. The files are `series.txt`, `series-tmdb.json`, `series-news.json` and
+`series-watched.json` in `playlist-data/`.
+
 The page groups movies into **rounds of five**, matching how they are downloaded to control
 storage. Any wanted movie that reaches Plex fills a slot, and after five the next round starts
 (`playlist-data/movie-round.json`). Open slots follow the note's order, so moving an entry down

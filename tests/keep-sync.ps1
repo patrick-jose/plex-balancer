@@ -15,6 +15,10 @@ Assert-True 'applied page changes are cleared and leave no history' $checks.page
 Assert-True 'a damaged changes file is reported, not ignored' $checks.page_damaged
 Assert-True 'a page change is never applied twice' $checks.page_once
 Assert-True 'a half-read note is refused before any tick' $checks.short
+Assert-True 'the shows note is copied without repeats and never changed' $checks.shows
+Assert-True 'a missing shows note is reported and keeps the old list' $checks.shows_missing
+Assert-True 'the shows note may also be plain text' $checks.shows_text
+Assert-True 'a refused sign-in says how to fix it' $checks.sign_in
 Assert-True 'a failed connection keeps the list and records the error' $checks.failure
 $watch = [IO.File]::ReadAllText((Join-Path $script:TestRoot 'watch.ps1'))
 Assert-True 'the watcher syncs Keep before the playlist run' ($watch.IndexOf("'keep-sync.ps1'") -gt 0 -and $watch.IndexOf("'keep-sync.ps1'") -lt $watch.IndexOf("'playlist-manager.ps1'"))

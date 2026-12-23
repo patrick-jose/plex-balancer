@@ -5,7 +5,7 @@ playlist-gap note about media that was missing from the local Plex library. For 
 "what do I download" checklist, open `LIBRARY-MISSING.html` instead — the manager regenerates
 that file from TMDb plus the local library on every run.
 
-- **Last updated:** 2026-12-22 21:11 -03:00
+- **Last updated:** 2026-12-23 06:09 -03:00
 - **Source of truth:** Plex library `http://127.0.0.1:32400` (show leaves + file existence), `playlist-data/notifications.json` (TMDb release check), `logs/moves-*.jsonl` (balancer move outcomes).
 - **Companion:** `INCIDENT-move-failed-missing-files.md` (why files vanish after `move_failed`).
 

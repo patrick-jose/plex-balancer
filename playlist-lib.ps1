@@ -1,5 +1,6 @@
 # Shared playlist engine. Dot-source this file; it has no startup side effects.
 # Personal state and credentials are never stored alongside publishable code.
+. (Join-Path $PSScriptRoot 'playlist-series.ps1')
 function Get-PlaylistProp {
     param($Object, [string]$Name, $Default = $null)
     if ($null -eq $Object) { return $Default }
@@ -15,6 +16,20 @@ function Get-PlaylistBackupPath {
     return [IO.Path]::Combine($root, 'backup', $Name)
 }
 
+function Move-PlaylistFile {
+    # Puts Temp in the place of Path. A browser, antivirus or backup reading Path at that
+    # moment blocks it, so try for about three seconds before failing.
+    param([string]$Temp, [string]$Path, [string]$Backup = '')
+    $old = if ($Backup) { $Backup } else { [NullString]::Value }
+    for ($try = 1; ; $try++) {
+        try { [IO.File]::Replace($Temp, $Path, $old); return }
+        catch {
+            if ($try -ge 15 -or -not [IO.File]::Exists($Temp)) { throw }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
+
 function Write-PlaylistJson {
     # Only the playlist state keeps its previous version; everything else can be rebuilt.
     param([string]$Path, $Value)
@@ -26,11 +41,11 @@ function Write-PlaylistJson {
         [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $Value -Depth 30), [Text.UTF8Encoding]::new($false))
         if ([IO.File]::Exists($Path) -and $backup) {
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($backup))
-            [IO.File]::Replace($tmp, $Path, $backup)
+            Move-PlaylistFile $tmp $Path $backup
             # Its age counts from now, or an idle week would expire it at once.
             [IO.File]::SetLastWriteTime($backup, (Get-Date))
         }
-        elseif ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+        elseif ([IO.File]::Exists($Path)) { Move-PlaylistFile $tmp $Path }
         else { [IO.File]::Move($tmp, $Path) }
     }
     finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
@@ -172,7 +187,7 @@ function Update-PlaylistMissingLedger {
     $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         [IO.File]::WriteAllText($tmp, $text, [Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+        if ([IO.File]::Exists($Path)) { Move-PlaylistFile $tmp $Path }
         else { [IO.File]::Move($tmp, $Path) }
     }
     finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
@@ -493,8 +508,8 @@ function Get-PlaylistRating {
 }
 
 function Add-PlaylistRatings {
-    # Puts Rating on movies and episodes, and ShowRating on episodes.
-    param([object[]]$Movies = @(), [object[]]$Episodes = @(), [string]$CachePath, [string]$ApiKey)
+    # Puts Rating on movies, shows and episodes, and ShowRating on episodes.
+    param([object[]]$Movies = @(), [object[]]$Episodes = @(), [object[]]$Shows = @(), [string]$CachePath, [string]$ApiKey)
     $cache = @{}
     if (Test-Path -LiteralPath $CachePath) {
         foreach ($p in ([IO.File]::ReadAllText($CachePath) | ConvertFrom-Json).PSObject.Properties) { $cache[$p.Name] = $p.Value }
@@ -502,6 +517,10 @@ function Add-PlaylistRatings {
     foreach ($movie in $Movies) {
         $rating = Get-PlaylistRating -ImdbId (Get-PlaylistProp $movie 'ImdbId' '') -ReleaseDate $movie.ReleaseDate -Cache $cache -ApiKey $ApiKey
         $movie | Add-Member -NotePropertyName Rating -NotePropertyValue $rating -Force
+    }
+    foreach ($show in $Shows) {
+        $rating = Get-PlaylistRating -ImdbId $show.ImdbId -Show -ReleaseDate $show.ReleaseDate -Cache $cache -ApiKey $ApiKey
+        $show | Add-Member -NotePropertyName Rating -NotePropertyValue $rating -Force
     }
     foreach ($item in $Episodes) {
         $show = [string](Get-PlaylistProp $item 'ShowImdbId' '')
@@ -529,7 +548,7 @@ function Get-PlaylistDriveSpace {
 }
 
 function Write-PlaylistDownloadList {
-    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '')
+    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '', $Shows = $null)
     $items = @($DownloadItems | Sort-Object Show, Season, Episode)
     # Never sort these: the order of the user's note is their download priority.
     $movieItems = @(if ($Movies) { $Movies.Missing })
@@ -578,8 +597,10 @@ function Write-PlaylistDownloadList {
         if (Get-PlaylistProp $Movie 'Genres' '') { $facts += [string]$Movie.Genres }
         return ($facts -join ' &middot; ').Replace('&middot;', [string][char]0xB7)
     }
-    $summary = @(); $body = @()
+    $summary = @(); $body = @(); $signal = ''
 
+    # On a wide screen what to download now stands beside the coming rounds.
+    if ($movieItems.Count) { $body += '<div class="board"><div class="now">' }
     # Episodes come first: they can be downloaded at any time, light or no light.
     if ($items.Count) {
         $groups = @($items | Group-Object Show)
@@ -620,7 +641,7 @@ function Write-PlaylistDownloadList {
             $freeGB = [math]::Floor(($known | Measure-Object -Property Free -Sum).Sum / 1GB)
             $light = if ($freeGB -ge $MovieStartGB) { 'go' } elseif ($landed.Count) { 'busy' } else { 'stop' }
             $say = @{ go = 'Go: start downloading this round'; busy = 'Round under way: finish it, then free up space'; stop = "Wait: free up $($MovieStartGB - $freeGB) GB first" }[$light]
-            $body += "<div class=`"light`" data-light=`"$light`"><span class=`"lamps`" aria-hidden=`"true`"><i></i><i></i><i></i></span><div><strong>$say</strong><span>$freeGB GB free across all drives. Movies start at $MovieStartGB GB.</span></div></div>"
+            $signal = "<div class=`"light`" data-light=`"$light`"><span class=`"lamps`" aria-hidden=`"true`"><i></i><i></i><i></i></span><div><strong>$say</strong><span>$freeGB GB free across all drives. Movies start at $MovieStartGB GB.</span></div></div>"
         }
         $body += "<ol class=`"cards`" data-open=`"$open`" data-size=`"$size`">"
         foreach ($movie in $landed) {
@@ -647,8 +668,9 @@ function Write-PlaylistDownloadList {
 
     if ($movieItems.Count) {
         $later = @($movieItems | Where-Object { $_ -notin $now })
+        $body += '</div>'
         if ($later.Count) {
-            $body += '<section id="later"><div class="head"><h2>Coming rounds</h2><p>In the order of your note</p><input id="find" type="search" placeholder="Find a movie" aria-label="Find a movie"></div>'
+            $body += '<section id="later"><div class="head"><h2>Coming rounds</h2><p>In the order of your note</p><input id="find" type="search" placeholder="Find a movie" aria-label="Find a movie"></div><div class="rounds">'
             for ($i = 0; $i -lt $later.Count; $i += $size) {
                 $number++
                 $state = if ($i -eq 0) { ' open' } else { '' }
@@ -661,9 +683,15 @@ function Write-PlaylistDownloadList {
                 }
                 $body += '</ol></details>'
             }
-            $body += '<p id="none" class="date" hidden>No movie in your list matches.</p></section>'
+            $body += '<p id="none" class="date" hidden>No movie in your list matches.</p></div></section>'
         }
+        $body += '</div>'
     }
+    $candidates = @(if ($Shows) { $Shows.Items })
+    if ($Shows -and ($candidates.Count -or $Shows.Unmatched.Count)) {
+        $body += Get-PlaylistShowsSection -Wanted $Shows -SearchUrl $SearchUrl -Encode $encode -Poster $poster -Scores $scores -SearchLink $searchLink
+    }
+    $jump = if ($candidates.Count) { "<p><a href=`"#shows`">$($candidates.Count) show$(if ($candidates.Count -ne 1) { 's' }) to consider</a></p>" } else { '' }
     $notes = @()
     if ($MovieNote) { $notes += $MovieNote }
     if (-not $summary.Count) { $summary = @('Nothing to download'); $body += '<p class="empty">Everything released is in your library or already watched.</p>' }
@@ -673,9 +701,13 @@ function Write-PlaylistDownloadList {
         $space = '<ul class="drives" aria-label="Free space">' + (-join @($Drives | Where-Object { $_ -and $_.Total } | ForEach-Object {
             $used = [int][math]::Round(100 * (1 - $_.Free / $_.Total))
             $free = if ($_.Free -ge 1TB) { ($_.Free / 1TB).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) + ' TB' } else { '{0:0} GB' -f ($_.Free / 1GB) }
-            "<li><span>$($_.Letter): <strong>$free</strong> free</span><i><u style=`"width:$used%`"></u></i></li>"
+            # Same colors as the traffic light: green has room, amber is filling up, red is nearly full.
+            $level = if ($used -ge 95) { 'full' } elseif ($used -ge 80) { 'filling' } else { 'room' }
+            "<li data-level=`"$level`" title=`"$used% used`"><span>$($_.Letter): <strong>$free</strong> free</span><i><u style=`"width:$used%`"></u></i><span class=`"date`">$used% used</span></li>"
         })) + '</ul>'
     }
+    # Space decides what can be downloaded, so it comes before everything else.
+    $top = if ($signal -or $space) { "<section class=`"top`" aria-label=`"Storage`">$signal$space</section>" } else { '' }
     $style = @'
 :root { color-scheme: light dark; --bg: #eef1f5; --card: #fff; --line: #d3d9e2; --text: #171b22; --muted: #566072; --accent: #8a5a00; --fill: #e5a00d; --on: #1a1300; --art: #cfd6e0; }
 @media (prefers-color-scheme: dark) { :root { --bg: #11151b; --card: #1a2029; --line: #2d3643; --text: #edf0f5; --muted: #9ba6b7; --accent: #f0b435; --art: #2a3340; } }
@@ -689,18 +721,22 @@ h3 { margin: 10px 0 0; font-size: 16px; line-height: 1.3; }
 ul, ol { list-style: none; margin: 0; padding: 0; }
 header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 16px 32px; }
 header p, .head p, .date, .facts, footer { margin: 0; color: var(--muted); }
-.drives { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 14px; }
-.drives i { display: block; width: 104px; height: 4px; margin-top: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
-.drives u { display: block; height: 100%; background: var(--muted); }
+.top { display: flex; flex-direction: column; align-items: center; gap: 20px; width: fit-content; max-width: 100%; margin: 0 auto 32px; padding: 20px 32px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.drives { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 24px; font-size: 14px; }
+.drives i { display: block; width: 104px; height: 8px; margin-top: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.drives u { display: block; height: 100%; border-radius: 4px; background: #0ca30c; }
+.drives .date { font-size: 12px; }
+[data-level=filling] u { background: #fab219; }
+[data-level=full] u { background: #d03b3b; }
 .head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 40px 0 16px; }
 .meter { display: flex; gap: 4px; margin-left: auto; }
 .meter i { width: 36px; height: 8px; border-radius: 4px; background: var(--line); }
 .meter .on { background: var(--fill); }
-.light { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
-.light strong { display: block; font-size: 18px; }
+.light { display: flex; align-items: center; gap: 20px; }
+.light strong { display: block; font-size: 22px; line-height: 1.3; }
 .light div span { color: var(--muted); font-size: 14px; }
-.lamps { display: flex; gap: 6px; flex: none; padding: 7px; border-radius: 20px; background: #11151b; }
-.lamps i { width: 22px; height: 22px; border-radius: 50%; background: #39424f; }
+.lamps { display: flex; gap: 6px; flex: none; padding: 9px; border-radius: 24px; background: #11151b; }
+.lamps i { width: 30px; height: 30px; border-radius: 50%; background: #39424f; }
 [data-light=stop] .lamps i:nth-child(1) { background: #ff5247; box-shadow: 0 0 10px #ff5247; }
 [data-light=busy] .lamps i:nth-child(2) { background: #ffc233; box-shadow: 0 0 10px #ffc233; }
 [data-light=go] .lamps i:nth-child(3) { background: #3ddc7a; box-shadow: 0 0 10px #3ddc7a; }
@@ -750,6 +786,36 @@ details[open] .names { visibility: hidden; }
 .scores img { width: 18px; height: 18px; margin-right: 4px; }
 .what .title { font-weight: 600; }
 .rows .go { color: var(--accent); border: 1px solid var(--line); }
+header a, .changes a { color: var(--accent); }
+.changes { margin-bottom: 16px; padding: 12px 16px; background: var(--card); border: 1px solid var(--fill); border-radius: 8px; }
+.changes h3 { margin: 0 0 4px; }
+.changes .date, .news .date { margin-left: 8px; font-size: 13px; }
+.tools { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+.tools div { display: flex; flex-wrap: wrap; gap: 8px; }
+.tools [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: var(--on); font-weight: 600; }
+.tools select { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; font-size: 14px; }
+.cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr)); gap: 16px; }
+.cand { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 16px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; scroll-margin-top: 16px; }
+.cand:target { border-color: var(--fill); }
+.cand .thumb { height: 168px; border-radius: 6px; overflow: hidden; background: var(--art); }
+.cand .what { display: flex; flex-direction: column; gap: 4px; }
+.cand .scores { display: flex; }
+.cand h3 { margin: 0; font-size: 19px; }
+.cand p { margin: 0; }
+.cand .go { background: none; border: 1px solid var(--line); color: var(--accent); font-weight: 400; }
+.cand .go:hover { border-color: var(--fill); }
+.next { padding: 8px 12px; border-left: 4px solid var(--fill); background: var(--bg); }
+.next span { display: block; }
+.phase { font-weight: 600; }
+.phase::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--muted); }
+.phase[data-phase=finished]::before { background: #0ca30c; }
+.phase[data-phase=coming]::before, .phase[data-phase=airing]::before, .phase[data-phase=soon]::before { background: #3987e5; }
+.phase[data-phase=canceled]::before { background: #d03b3b; border-radius: 2px; }
+.plot { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-size: 14px; }
+.news { font-size: 14px; }
+.news li { padding: 4px 0; border-top: 1px solid var(--line); }
+.headline { color: inherit; } .news .date { display: inline-block; }
+.more { margin-top: 16px; }
 .soon { color: var(--muted); font-size: 14px; }
 .rows .go:hover { border-color: var(--fill); }
 button { border: 1px solid var(--line); background: none; color: inherit; }
@@ -760,6 +826,26 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 .empty { margin-top: 40px; font-size: 18px; }
 footer { margin-top: 40px; font-size: 14px; }
 footer p { margin: 0 0 4px; }
+@media (min-width: 1700px) {
+  body { font-size: 17px; }
+  main { max-width: 3000px; padding: 32px 48px 48px; }
+  .board { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 10fr); gap: 48px; min-height: 640px; }
+  .board > .now:last-child { grid-column: 1 / -1; max-width: 1400px; }
+  /* As tall as the left side, however many rounds there are: the list scrolls by itself. */
+  #later { contain: size; display: flex; flex-direction: column; }
+  .rounds { flex: 1; min-height: 0; overflow-y: auto; padding-right: 12px; scrollbar-width: thin; }
+  .top { padding: 24px 48px; }
+  .light strong { font-size: 26px; }
+  .drives { font-size: 16px; gap: 12px 32px; }
+  .drives i { width: 168px; height: 12px; border-radius: 6px; }
+  .cands { grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); gap: 20px; }
+  .cand { grid-template-columns: 144px minmax(0, 1fr); }
+  .cand .thumb { height: 216px; }
+  .cand h3 { font-size: 21px; }
+  .facts, .plot, .news, .scores { font-size: 15px; }
+}
+/* 4K without Windows scaling: everything would be tiny. */
+@media (min-width: 3000px) { main { zoom: 1.4; } }
 @media (max-width: 860px) { .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); } #find { margin-left: 0; width: 100%; } }
 '@
     $code = @'
@@ -767,13 +853,42 @@ footer p { margin: 0 0 4px; }
   // Without a connection a poster falls back to the first letter of its title.
   for (const image of document.images) {
     const swap = () => {
-      const box = image.closest('.card, .show, .rows li'), letter = document.createElement('span');
+      const box = image.closest('.card, .show, .cand, .rows li'), letter = document.createElement('span');
       letter.className = 'noposter';
       letter.textContent = (box.querySelector('h3, h2, .title').textContent || '?')[0];
       image.replaceWith(letter);
     };
     image.onerror = swap;
     if (image.complete && image.currentSrc && !image.naturalWidth) swap();
+  }
+  // Filter and order of the shows to consider, remembered while this tab is open.
+  const order = document.getElementById('order');
+  if (order) {
+    const list = document.querySelector('.cands'), cands = [...list.children], chips = [...document.querySelectorAll('[data-show]')];
+    const name = c => c.querySelector('.title').textContent, number = v => +v || Infinity;
+    const by = {
+      score: (a, b) => b.dataset.score - a.dataset.score,
+      hours: (a, b) => number(a.dataset.hours) === number(b.dataset.hours) ? 0 : number(a.dataset.hours) - number(b.dataset.hours),
+      news: (a, b) => b.dataset.news.localeCompare(a.dataset.news),
+      name: () => 0
+    };
+    const arrange = (show, sort) => {
+      if (!chips.some(c => c.dataset.show === show)) show = 'all';
+      if (!by[sort]) sort = 'score';
+      order.value = sort;
+      for (const chip of chips) chip.setAttribute('aria-pressed', chip.dataset.show === show);
+      for (const cand of cands) cand.hidden = show === 'started' ? cand.dataset.started !== '1' : show !== 'all' && cand.dataset.group !== show;
+      list.append(...cands.sort((a, b) => by[sort](a, b) || name(a).localeCompare(name(b))));
+      sessionStorage.setItem('plex-balancer-shows', JSON.stringify([show, sort]));
+    };
+    const shown = () => chips.find(c => c.getAttribute('aria-pressed') === 'true').dataset.show;
+    for (const chip of chips) chip.onclick = () => arrange(chip.dataset.show, order.value);
+    order.onchange = () => arrange(shown(), order.value);
+    // A link to a show must also work while a filter hides it.
+    for (const jump of document.querySelectorAll('.changes a')) jump.addEventListener('click', () => arrange('all', order.value));
+    let last = [];
+    try { last = JSON.parse(sessionStorage.getItem('plex-balancer-shows')) || []; } catch { }
+    arrange(...last);
   }
   const find = document.getElementById('find');
   if (find) {
@@ -946,7 +1061,8 @@ $style
 </head>
 <body>
 <main>
-<header><div><h1>To download</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).</p></div>$space</header>
+$top
+<header><div><h1>To download</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).</p>$jump</div></header>
 $($body -join "`n")
 $(if ($notes.Count) { '<footer>' + (-join @($notes | ForEach-Object { "<p>$(& $encode $_)</p>" })) + '</footer>' })
 </main>
@@ -962,7 +1078,7 @@ $code
     $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         [IO.File]::WriteAllText($tmp, $text, [Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+        if ([IO.File]::Exists($Path)) { Move-PlaylistFile $tmp $Path }
         else { [IO.File]::Move($tmp, $Path) }
     }
     finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }

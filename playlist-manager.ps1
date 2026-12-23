@@ -648,7 +648,20 @@ try {
             $ratingFailure = Add-PlaylistRatings -Movies $ratedMovies -Episodes $downloadItems -CachePath (Join-Path $script:PlaylistData 'ratings.json') -ApiKey ([string](Get-PlaylistProp $script:PlaylistCfg 'omdbApiKey' ''))
             if ($ratingFailure) { Write-Warning $ratingFailure }
         }
-        catch { Write-Warning 'IMDb and Rotten Tomatoes scores were not updated.' }
+        catch { Write-Warning "IMDb and Rotten Tomatoes scores were not updated: $($_.Exception.Message)" }
+        # Shows the user is only considering: facts, scores and headlines to help choose.
+        $wantedShows = $null
+        try {
+            $wantedShows = Get-PlaylistWantedShows -ListPath (Join-Path $script:PlaylistData 'series.txt') -StatePath (Join-Path $script:PlaylistData 'series-tmdb.json') -Shows $shows
+            if ($wantedShows.Failed) { Write-Warning "TMDb could not be reached for $($wantedShows.Failed) show(s) to consider; retrying next run." }
+            $showFailure = Add-PlaylistRatings -Shows $wantedShows.Items -CachePath (Join-Path $script:PlaylistData 'ratings.json') -ApiKey ([string](Get-PlaylistProp $script:PlaylistCfg 'omdbApiKey' ''))
+            if ($showFailure) { Write-Warning $showFailure }
+            $progressFailure = Add-PlaylistShowProgress -Items $wantedShows.Items -CachePath (Join-Path $script:PlaylistData 'series-watched.json')
+            if ($progressFailure) { Write-Warning $progressFailure }
+            $newsFailure = Add-PlaylistShowNews -Items $wantedShows.Items -CachePath (Join-Path $script:PlaylistData 'series-news.json')
+            if ($newsFailure) { Write-Warning $newsFailure }
+        }
+        catch { Write-Warning "Shows to consider were not fully updated: $($_.Exception.Message)" }
         # Say so on the page when the Keep sync stops working, or it would go unnoticed.
         $movieNote = ''; $syncedChange = ''
         try {
@@ -659,6 +672,7 @@ try {
                 $lastSync = ([string](Get-PlaylistProp $keepStatus 'LastSuccess' 'never')) -replace 'T(\d\d:\d\d).*', ' $1'
                 $movieNote = "Synced with Google Keep: $lastSync."
                 if (Get-PlaylistProp $keepStatus 'Error' '') { $movieNote = "Google Keep sync is failing. Last success: $lastSync. Reason: $($keepStatus.Error)" }
+                elseif (Get-PlaylistProp $keepStatus 'ShowsError' '') { $movieNote += " The shows note could not be read: $($keepStatus.ShowsError)" }
             }
         }
         catch { }
@@ -667,7 +681,7 @@ try {
         if (-not (Test-Path -LiteralPath $changesPath)) { [IO.File]::WriteAllText($changesPath, "{`"app`": `"plex-balancer`", `"changes`": []}`n") }
         Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems `
             -SearchUrl ([string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' '')) -Movies $wantedMovies -MovieNote $movieNote -Round $movieRound -Drives $driveSpace `
-            -MovieStartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)) -SyncedChange $syncedChange
+            -MovieStartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)) -SyncedChange $syncedChange -Shows $wantedShows
     }
 
     if ($RecoverOnly -and -not $state) { throw 'Recovery requires an initialized intended queue. Run a preview/initial apply first.' }

@@ -691,6 +691,108 @@ foreach ($position in @(61,108,231)) {
     Assert-Equal "sync restores the missing movie at position $position" $script:FakeItems[$position - 1].Identity $guardQueue[$position - 1].Identity
 }
 
+# --- Shows to consider ---
+$showTmp = Join-Path ([IO.Path]::GetTempPath()) ('playlist-shows-' + [guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory $showTmp)
+$realMetadata = ${function:Get-PlaylistMetadata}; $realNews = ${function:Invoke-PlaylistNewsSearch}; $realAccount = ${function:Invoke-PlaylistPlexAccount}
+try {
+    $script:FakeTv = @{}
+    $mkTv = {
+        param($Id, $Name, $Status, $Seasons, $Next, $Votes)
+        $script:FakeTv[$Id] = [pscustomobject]@{ id = $Id; name = $Name; original_name = $Name; vote_count = $Votes; status = $Status; type = 'Scripted'; first_air_date = '2019-01-01'; last_air_date = '2021-02-02'
+            seasons = @($Seasons); next_episode_to_air = $Next; number_of_episodes = 20; episode_run_time = @(60); original_language = 'en'; overview = 'A <b>plot</b>'; external_ids = [pscustomobject]@{ imdb_id = "tt$Id" } }
+    }
+    $s1 = [pscustomobject]@{ season_number = 1; air_date = '2019-01-01' }; $s2 = [pscustomobject]@{ season_number = 2; air_date = $null }
+    & $mkTv 1 'Alpha' 'Returning Series' @($s1) $null 900
+    & $mkTv 2 'Alpha' 'Ended' @($s1) $null 500
+    & $mkTv 3 'Bravo' 'Canceled' @($s1) $null 10
+    & $mkTv 5 'Delta Force' 'Ended' @($s1) $null 10
+    & $mkTv 4 'Owned' 'Ended' @($s1) $null 10
+    function Get-PlaylistMetadata {
+        param([string]$Path)
+        if ($script:TvDown) { throw 'offline' }
+        if ($Path -match '^tv/(\d+)') { return $script:FakeTv[[int]$Matches[1]] }
+        $q = [uri]::UnescapeDataString(($Path -replace '^.*query=([^&]*).*$', '$1'))
+        return [pscustomobject]@{ results = @($script:FakeTv.Values | Where-Object { $_.name -like "$q*" }) }
+    }
+    $showList = Join-Path $showTmp 'series.txt'; $showState = Join-Path $showTmp 'series-tmdb.json'
+    [IO.File]::WriteAllLines($showList, [string[]]('Alpha', 'Bravo', 'Owned', 'No Such Show'))
+    $library = @([pscustomobject]@{ Ids = @('tmdb://4') })
+    $w = Get-PlaylistWantedShows -ListPath $showList -StatePath $showState -Shows $library
+    Assert-Equal 'shows to consider leave out what is already in Plex' (@($w.Items.Title) -join '|') 'Alpha|Bravo'
+    Assert-Equal 'an owned show is only named' ($w.Owned -join '|') 'Owned'
+    Assert-Equal 'a show TMDb does not know is reported' ($w.Unmatched -join '|') 'No Such Show'
+    Assert-True 'the best known of two namesakes is used and flagged' ($w.Items[0].Id -eq '1' -and $w.Items[0].Shared)
+    Assert-Equal 'a cancellation is stated' $w.Items[1].Say 'Canceled'
+    Assert-Equal 'a returning status alone is not called a renewal' $w.Items[0].Phase 'open'
+    Assert-Equal 'a first look reports no changes' @($w.Items | Where-Object Change).Count 0
+    Assert-Equal 'extra words in the note do not hide a show' (@('Bravo (outro nome)', 'Nada - Bravo' | ForEach-Object { (Find-PlaylistWantedShow $_).Id }) -join '|') '3|3'
+    $guess = Find-PlaylistWantedShow 'Delta'
+    Assert-True 'a match by the start of the name is marked as a guess' ($guess.Id -eq '5' -and $guess.Shared)
+    $script:FakeTv[1].seasons = @($s1, $s2)
+    $w = Get-PlaylistWantedShows -ListPath $showList -StatePath $showState -Shows $library
+    Assert-Equal 'a newly announced season is reported as a change' $w.Items[0].Change 'Season 2 announced, no date'
+    $script:TvDown = $true
+    $w = Get-PlaylistWantedShows -ListPath $showList -StatePath $showState -Shows $library
+    Assert-True 'without TMDb the last known facts stay' ($w.Items.Count -eq 2 -and $w.Failed -gt 0 -and $w.Items[0].Change -eq 'Season 2 announced, no date')
+    $script:TvDown = $false
+
+    $rss = { param($Heads) '<rss><channel>' + (-join @($Heads | ForEach-Object { "<item><title>$_ - Site</title><link>https://news.google.com/rss/articles/x</link><pubDate>Tue, 01 Dec 2026 08:00:00 GMT</pubDate><source url=`"https://s`">Site</source></item>" })) + '</channel></rss>' }
+    $heads = "'Dark' Renewed for One Last Run", 'After Dark Season 1 Review', 'A dark new trailer', 'Dark Season 4 Trailer', "'Dark' Renewed for One Last Run", "'Dark' Cast Reunites"
+    $picked = @(Select-PlaylistShowNews -Xml (& $rss $heads) -Title 'Dark').Title
+    Assert-True 'headlines about other things and repeats are dropped' ($picked.Count -eq 3 -and @($picked | Where-Object { $_ -in $heads[0], $heads[3], $heads[5] }).Count -eq 3)
+    Assert-Equal 'a finished show keeps only real developments' @(Select-PlaylistShowNews -Xml (& $rss $heads) -Title 'Dark' -Finished).Count 2
+    $script:NewsAsked = 0
+    function Invoke-PlaylistNewsSearch { param([string]$Query) $script:NewsAsked++; if ($script:NewsAsked -gt 1) { throw '429' }; return (& $rss @('Alpha Season 2 Trailer')) }
+    $newsPath = Join-Path $showTmp 'series-news.json'
+    $failure = Add-PlaylistShowNews -Items $w.Items -CachePath $newsPath -PauseSeconds 0
+    Assert-True 'news stops at the first refusal and keeps what it has' ($failure -and $script:NewsAsked -eq 2 -and @($w.Items[0].News).Count -eq 1)
+    $script:NewsAsked = 0
+    [void](Add-PlaylistShowNews -Items $w.Items -CachePath $newsPath -PauseSeconds 0)
+    Assert-Equal 'a show asked today is not asked again' $script:NewsAsked 1
+
+    $script:AccountAsked = @(); $script:AccountCount = 2
+    function Invoke-PlaylistPlexAccount {
+        param([string]$Path, [string]$Site)
+        $script:AccountAsked += $Path
+        if ($script:AccountDown) { throw 'Plex is away' }
+        if ($Path -like 'matches*%2F1') { return [xml]'<MediaContainer><Directory guid="plex://show/aaa"/></MediaContainer>' }
+        if ($Path -like 'matches*') { return [xml]'<MediaContainer/>' }
+        if ($Path -eq 'aaa/userState') { return [xml]"<MediaContainer><UserState viewedLeafCount=`"$script:AccountCount`"/></MediaContainer>" }
+        if ($Path -eq 'aaa/children') { return [xml]'<MediaContainer><Directory index="0" ratingKey="s0"/><Directory index="1" ratingKey="s1"/><Directory index="2" ratingKey="s2"/></MediaContainer>' }
+        if ($Path -like 's1/*') { return [xml]'<MediaContainer><Video index="1" title="One" originallyAvailableAt="2019-01-01"/><Video index="2" title="Two" viewCount="1" lastViewedAt="1700000000" originallyAvailableAt="2019-01-08"/><Video index="3" title="Three" viewCount="1" lastViewedAt="1700100000" originallyAvailableAt="2019-01-15"/></MediaContainer>' }
+        return [xml]'<MediaContainer><Video index="1" title="Four &lt;4&gt;" originallyAvailableAt="2020-01-01"/><Video index="2" title="Five" originallyAvailableAt="2999-01-01"/></MediaContainer>'
+    }
+    $watchedPath = Join-Path $showTmp 'series-watched.json'
+    Assert-Equal 'watched episodes are read without trouble' (Add-PlaylistShowProgress -Items $w.Items -CachePath $watchedPath) ''
+    $progress = $w.Items[0].Progress
+    Assert-True 'the next episode follows the furthest watched one, across seasons' ($progress.Next.S -eq 2 -and $progress.Next.E -eq 1 -and $progress.Out)
+    Assert-True 'unmarked earlier and unaired later episodes are counted apart' ($progress.Holes -eq 1 -and $progress.Left -eq 1 -and $progress.Watched -eq 2)
+    Assert-True 'a show never started has no next episode' ($null -eq $w.Items[1].Progress)
+    $script:AccountAsked = @()
+    [void](Add-PlaylistShowProgress -Items $w.Items -CachePath $watchedPath)
+    Assert-Equal 'the account is not asked again within six hours' $script:AccountAsked.Count 0
+    [IO.File]::WriteAllText($watchedPath, ([IO.File]::ReadAllText($watchedPath) -replace '"At":\s*"[^"]*"', '"At": "2020-01-01T00:00:00"'))
+    $script:AccountDown = $true
+    Assert-True 'without the account the last known progress stays' ((Add-PlaylistShowProgress -Items $w.Items -CachePath $watchedPath) -and $w.Items[0].Progress.Next.E -eq 1 -and $script:AccountAsked.Count -eq 1)
+    $upToDate = Get-PlaylistNextEpisode @([pscustomobject]@{ S = 1; E = 1; Title = ''; Date = '2019-01-01'; Seen = '2020-01-01' }, [pscustomobject]@{ S = 1; E = 2; Title = ''; Date = '2999-01-01'; Seen = '' })
+    Assert-True 'an unaired episode is not offered to watch yet' (-not $upToDate.Out -and $upToDate.Left -eq 0)
+
+    $w.Items[1] | Add-Member -NotePropertyName Rating -NotePropertyValue ([pscustomobject]@{ Imdb = '8.0'; Rotten = '90%'; Audience = '70%'; ImdbId = 'tt3'; RottenUrl = '' })
+    $showPage = Join-Path $showTmp 'page.html'
+    Write-PlaylistDownloadList -Path $showPage -Shows $w -Drives @([pscustomobject]@{ Letter = 'A'; Free = 60; Total = 100 }, [pscustomobject]@{ Letter = 'B'; Free = 15; Total = 100 }, [pscustomobject]@{ Letter = 'C'; Free = 1; Total = 100 })
+    $showText = [IO.File]::ReadAllText($showPage)
+    Assert-True 'shows are ordered by their average score' ($showText.IndexOf('id="show-3"') -gt 0 -and $showText.IndexOf('id="show-3"') -lt $showText.IndexOf('id="show-1"') -and $showText.Contains('data-score="80"'))
+    Assert-True 'the page names the next episode and marks started shows' ($showText.Contains('Next to watch: S02E01 Four &lt;4&gt;') -and $showText.Contains('data-show="started" aria-pressed="false">Already started 1<') -and ([regex]::Matches($showText, 'data-started="1"')).Count -eq 1)
+    Assert-True 'show texts are escaped' ($showText.Contains('A &lt;b&gt;plot&lt;/b&gt;') -and -not $showText.Contains('<b>plot'))
+    Assert-True 'storage comes before everything else on the page' ($showText.IndexOf('class="drives"') -gt 0 -and $showText.IndexOf('class="drives"') -lt $showText.IndexOf('<h1>'))
+    Assert-Equal 'drive bars are colored by how full they are' (@([regex]::Matches($showText, '<li data-level="(\w+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') 'room|filling|full'
+}
+finally {
+    ${function:Get-PlaylistMetadata} = $realMetadata; ${function:Invoke-PlaylistNewsSearch} = $realNews; ${function:Invoke-PlaylistPlexAccount} = $realAccount
+    Remove-Item -LiteralPath $showTmp -Recurse -Force
+}
+
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('playlist-test-' + [guid]::NewGuid().ToString('N'))
 try {
     $path = Join-Path $tmp 'state.json'
@@ -701,6 +803,12 @@ try {
     Assert-Equal 'recovery copies of the real data go to the project backup folder' (Get-PlaylistBackupPath 'C:\x\playlist-data' 'a.json') 'C:\x\backup\a.json'
     1..2 | ForEach-Object { Write-PlaylistJson (Join-Path $tmp 'other.json') ([pscustomobject]@{ Count = $_ }) }
     Assert-Equal 'other files are replaced without leaving a copy' @(Get-ChildItem $tmp -Recurse -File).Count 3
+    $busyPath = Join-Path $tmp 'other.json'
+    $holder = [PowerShell]::Create().AddScript('param($p) $f = [IO.File]::Open($p, "Open", "Read", "Read"); Start-Sleep -Milliseconds 700; $f.Dispose()').AddArgument($busyPath)
+    $held = $holder.BeginInvoke(); Start-Sleep -Milliseconds 300
+    Write-PlaylistJson $busyPath ([pscustomobject]@{ Count = 9 })
+    [void]$holder.EndInvoke($held); $holder.Dispose()
+    Assert-Equal 'a file someone is reading is replaced as soon as it is free' ([IO.File]::ReadAllText($busyPath) | ConvertFrom-Json).Count 9
     Assert-Equal 'state writer leaves no temporary files' @(Get-ChildItem $tmp -Filter '*.tmp').Count 0
 }
 finally { if(Test-Path $tmp){ Remove-Item -LiteralPath $tmp -Recurse -Force } }
@@ -838,7 +946,7 @@ $wantedTmp = Join-Path ([IO.Path]::GetTempPath()) ('wanted-movies-' + [guid]::Ne
     $page = [IO.File]::ReadAllText($pagePath)
     Assert-True 'an unreleased movie waits outside the current round, dated and without a search' ($page.IndexOf('X-ray</h3>') -gt 0 -and $page -match '>Zulu</span><span class="facts">out 2999-01-01</span></div><span class="soon">')
     Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu')) -Drives @([pscustomobject]@{ Letter='K'; Free=50GB; Total=2TB })
-    Assert-True 'the page shows free space on each drive' ([IO.File]::ReadAllText($pagePath) -match '<li><span>K: <strong>50 GB</strong> free')
+    Assert-True 'the page shows free space on each drive' ([IO.File]::ReadAllText($pagePath) -match '<li data-level="full" title="98% used"><span>K: <strong>50 GB</strong> free')
     $lightOf = {
         param([double[]]$FreeGB, $LightRound)
         Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu')) -Round $LightRound -Drives @($FreeGB | ForEach-Object { [pscustomobject]@{ Letter='K'; Free=$_ * 1GB; Total=2TB } })
@@ -852,7 +960,7 @@ $wantedTmp = Join-Path ([IO.Path]::GetTempPath()) ('wanted-movies-' + [guid]::Ne
     Assert-False 'episodes alone show no light' ([IO.File]::ReadAllText($pagePath).Contains('class="light"'))
     Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu')) -DownloadItems @([pscustomobject]@{ Show='Some Show'; Season=1; Episode=1; AirDate='' }) -Drives @([pscustomobject]@{ Letter='K'; Free=1GB; Total=2TB })
     $page = [IO.File]::ReadAllText($pagePath)
-    Assert-True 'episodes come before the movie round and its light' ($page.IndexOf('Some Show</h2>') -gt 0 -and $page.IndexOf('Some Show</h2>') -lt $page.IndexOf('class="light"'))
+    Assert-True 'the light comes first, then episodes, then the movie round' ($page.IndexOf('class="light"') -gt 0 -and $page.IndexOf('class="light"') -lt $page.IndexOf('Some Show</h2>') -and $page.IndexOf('Some Show</h2>') -lt $page.IndexOf('class="round"'))
     Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu', 'Mike')) -SyncedChange '2026-01-01T10:00:00.000Z'
     Assert-True 'the page knows how many slots the round has left to fill' ([IO.File]::ReadAllText($pagePath).Contains('data-open="5" data-size="5"'))
     Assert-True 'the page knows which of its changes were synced' ([IO.File]::ReadAllText($pagePath).Contains('data-synced="2026-01-01T10:00:00.000Z"'))
