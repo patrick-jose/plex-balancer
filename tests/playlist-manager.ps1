@@ -240,6 +240,8 @@ $mid = Get-PlaylistRounds -Shows $midShows -Episodes $midEps -Original @() -Repl
 Assert-Equal 'mid-cycle new series that would break alphabetical order is deferred' @($mid.Replacements | Where-Object { $_.NewSeries }).Count 0
 Assert-Equal 'deferred mid-cycle admission schedules no out-of-order episode' @($mid.Rounds).Count 0
 Assert-Equal 'the newly scheduled episode belongs to the new Plex series' $stuckCycle.Rounds[0].Episodes[0].Identity 'new-series-e1'
+Assert-Equal 'every vacant place needs a new show' $mid.NeededShows 2
+Assert-Equal 'an admitted show lowers the need' $stuckCycle.NeededShows 1
 $slotQueue = @((Media 'slot-episode-1' 'episode' 1 'show01'), (Media 'slot-missing-a'), (Media 'slot-episode-2' 'episode' 2 'show02'), (Media 'slot-missing-b'))
 $slotMovies = @($slotQueue | Where-Object Type -eq 'movie')
 $slotRepair = Replace-PlaylistMissingMovieSlots -Queue $slotQueue -MovieOrder $slotMovies -MissingIdentities @('slot-missing-a','slot-missing-b') -Replacements @((Media 'slot-replacement-a'),(Media 'slot-replacement-b'))
@@ -721,6 +723,11 @@ try {
     $w = Get-PlaylistWantedShows -ListPath $showList -StatePath $showState -Shows $library
     Assert-Equal 'shows to consider leave out what is already in Plex' (@($w.Items.Title) -join '|') 'Alpha|Bravo'
     Assert-Equal 'an owned show is only named' ($w.Owned -join '|') 'Owned'
+    $saved = @([IO.File]::ReadAllText($showState) | ConvertFrom-Json | ForEach-Object { $_ })
+    Assert-Equal 'only an owned show is marked for removal from the note' (@($saved | Where-Object InPlex | ForEach-Object Text) -join '|') 'Owned'
+    [void](Get-PlaylistWantedShows -ListPath $showList -StatePath $showState -Shows @())
+    $saved = @([IO.File]::ReadAllText($showState) | ConvertFrom-Json | ForEach-Object { $_ })
+    Assert-Equal 'a show that left Plex loses the mark' @($saved | Where-Object InPlex).Count 0
     Assert-Equal 'a show TMDb does not know is reported' ($w.Unmatched -join '|') 'No Such Show'
     Assert-True 'the best known of two namesakes is used and flagged' ($w.Items[0].Id -eq '1' -and $w.Items[0].Shared)
     Assert-Equal 'a cancellation is stated' $w.Items[1].Say 'Canceled'
@@ -775,15 +782,61 @@ try {
     [IO.File]::WriteAllText($watchedPath, ([IO.File]::ReadAllText($watchedPath) -replace '"At":\s*"[^"]*"', '"At": "2020-01-01T00:00:00"'))
     $script:AccountDown = $true
     Assert-True 'without the account the last known progress stays' ((Add-PlaylistShowProgress -Items $w.Items -CachePath $watchedPath) -and $w.Items[0].Progress.Next.E -eq 1 -and $script:AccountAsked.Count -eq 1)
+    Assert-False 'a season still coming out is not searched as a whole' $progress.WholeSeason
+    $e = { param($S, $E, $Date, $Seen) [pscustomobject]@{ S = $S; E = $E; Title = ''; Date = $Date; Seen = $Seen } }
+    $complete = @((& $e 1 1 '2019-01-01' '2020-01-01'), (& $e 1 2 '2019-01-08' ''), (& $e 2 1 '2020-01-01' ''), (& $e 2 2 '2020-01-08' ''))
+    Assert-False 'in the middle of a season only the next episode is searched' (Get-PlaylistNextEpisode $complete).WholeSeason
+    $complete[1].Seen = '2020-01-02'
+    Assert-True 'a complete next season is searched as a whole' (Get-PlaylistNextEpisode $complete).WholeSeason
+    Assert-Equal 'a season search names only the season' (Get-PlaylistSearchUrl -Template 'https://x/{query}' -Show 'A B' -Season 4) 'https://x/a%20b%20s04'
     $upToDate = Get-PlaylistNextEpisode @([pscustomobject]@{ S = 1; E = 1; Title = ''; Date = '2019-01-01'; Seen = '2020-01-01' }, [pscustomobject]@{ S = 1; E = 2; Title = ''; Date = '2999-01-01'; Seen = '' })
     Assert-True 'an unaired episode is not offered to watch yet' (-not $upToDate.Out -and $upToDate.Left -eq 0)
 
     $w.Items[1] | Add-Member -NotePropertyName Rating -NotePropertyValue ([pscustomobject]@{ Imdb = '8.0'; Rotten = '90%'; Audience = '70%'; ImdbId = 'tt3'; RottenUrl = '' })
     $showPage = Join-Path $showTmp 'page.html'
-    Write-PlaylistDownloadList -Path $showPage -Shows $w -Drives @([pscustomobject]@{ Letter = 'A'; Free = 60; Total = 100 }, [pscustomobject]@{ Letter = 'B'; Free = 15; Total = 100 }, [pscustomobject]@{ Letter = 'C'; Free = 1; Total = 100 })
+    Write-PlaylistDownloadList -Path $showPage -Shows $w -SearchUrl 'https://example.com/{query}' -Drives @([pscustomobject]@{ Letter = 'A'; Free = 60; Total = 100 }, [pscustomobject]@{ Letter = 'B'; Free = 15; Total = 100 }, [pscustomobject]@{ Letter = 'C'; Free = 1; Total = 100 })
     $showText = [IO.File]::ReadAllText($showPage)
     Assert-True 'shows are ordered by their average score' ($showText.IndexOf('id="show-3"') -gt 0 -and $showText.IndexOf('id="show-3"') -lt $showText.IndexOf('id="show-1"') -and $showText.Contains('data-score="80"'))
-    Assert-True 'the page names the next episode and marks started shows' ($showText.Contains('Next to watch: S02E01 Four &lt;4&gt;') -and $showText.Contains('data-show="started" aria-pressed="false">Already started 1<') -and ([regex]::Matches($showText, 'data-started="1"')).Count -eq 1)
+    Assert-True 'the page names the next episode and marks started shows' ($showText.Contains('<strong>Next: S02E01</strong><span>Four &lt;4&gt;</span>') -and $showText.Contains('data-show="started" aria-pressed="false">Already started 1<') -and ([regex]::Matches($showText, 'data-started="1"')).Count -eq 1)
+    Assert-True 'Search on a started show looks for what comes next' ($showText.Contains('href="https://example.com/alpha%20s02e01"') -and $showText.Contains('>Search S02E01</a>') -and $showText.Contains('href="https://example.com/bravo"'))
+    Assert-Equal 'every show from the note can be removed on the page' ([regex]::Matches($showText, 'class="cand"[^>]* data-listed="').Count) 2
+
+    # The shows recommended to continue a short cycle.
+    $cand = { param($Id, $Score, $Added, $Phase = 'finished', $Progress = $null) [pscustomobject]@{ Id = "$Id"; Title = "Show <$Id>"; Phase = $Phase; Seasons = 1; Episodes = 8; FirstYear = '2020'; Genres = 'Drama'; Poster = ''; Added = $Added; Progress = $Progress
+        Rating = $(if ($Score) { [pscustomobject]@{ Imdb = $Score; Rotten = ''; Audience = ''; ImdbId = ''; RottenUrl = '' } }) } }
+    $order = { param($Items, $Needed) @(Select-PlaylistCycleShows -Items $Items -Needed $Needed | ForEach-Object { $_.Item.Id }) -join '|' }
+    $pool = @((& $cand 1 '8.0' '2026-01-01'), (& $cand 2 '8.5' '2026-02-01'), (& $cand 3 '7.8' '2026-03-01'), (& $cand 4 '' '2026-03-01'), (& $cand 5 '7.9' ''))
+    Assert-Equal 'only as many shows as the cycle needs are recommended' (& $order $pool 2) '2|3'
+    Assert-Equal 'a newer entry beats a slightly better score, and unscored shows come last' (& $order $pool 9) '2|3|1|5|4'
+    Assert-Equal 'without dates the scores alone decide' (& $order @((& $cand 1 '8.0' ''), (& $cand 2 '8.5' ''), (& $cand 3 '7.8' '')) 9) '2|1|3'
+    Assert-Equal 'a complete cycle gets no recommendation' (& $order $pool 0) ''
+    $kinds = @((& $cand 1 '9.0' ''), (& $cand 2 '8.9' ''), (& $cand 3 '7.0' ''), (& $cand 4 '6.0' ''))
+    foreach ($n in 0..3) { $kinds[$n] | Add-Member Kind @('Animation', 'Animation', 'Comedy', 'Animation')[$n] }
+    Assert-Equal 'two shows of the same type are not recommended together' (& $order $kinds 2) '1|3'
+    Assert-Equal 'a type repeats only when no other is left' (& $order $kinds 4) '1|3|2|4'
+    Assert-Equal 'animation counts as the type wherever TMDb lists it' ((Get-PlaylistShowKind @('Action & Adventure', 'Drama', 'Animation')) + '|' + (Get-PlaylistShowKind @('Drama', 'Crime')) + '|' + (Get-PlaylistShowKind @())) 'Animation|Crime|'
+    $seen = [pscustomobject]@{ Next = $null; Out = $false; Left = 0 }; $waits = [pscustomobject]@{ Next = [pscustomobject]@{ S = 2; E = 1 }; Out = $false; Left = 0 }; $ready = [pscustomobject]@{ Next = [pscustomobject]@{ S = 1; E = 5 }; Out = $true; Left = 4 }
+    Assert-Equal 'shows with nothing to watch now cannot fill a place' (& $order @((& $cand 1 '9.9' '' 'soon'), (& $cand 2 '9.8' '' 'finished' $seen), (& $cand 3 '9.7' '' 'coming' $waits), (& $cand 4 '6.0' '' 'open' $ready)) 9) '4'
+    $cyclePage = {
+        param($Items, $Needed)
+        Write-PlaylistDownloadList -Path $showPage -Shows ([pscustomobject]@{ Items = $Items; Owned = @(); Unmatched = @() }) -Cycle ([pscustomobject]@{ Number = 8; Filled = 25 - $Needed; Size = 25; Needed = $Needed })
+        [IO.File]::ReadAllText($showPage)
+    }
+    foreach ($item in $pool) { foreach ($name in 'Original', 'LastAir', 'Network', 'Say', 'Change', 'ChangedAt', 'Note', 'Overview', 'Trailer') { $item | Add-Member $name '' }; $item | Add-Member Minutes 60; $item | Add-Member Shared $false; $item | Add-Member News @() }
+    $cycleText = & $cyclePage $pool 2
+    Assert-True 'the page says how many shows continue the cycle, before the shows to consider' ($cycleText.Contains('Add 2 shows to continue cycle 8') -and $cycleText.Contains('23 of 25 shows are in it') -and $cycleText.IndexOf('id="cycle"') -lt $cycleText.IndexOf('id="shows"'))
+    Assert-True 'each recommendation links to its card and shows its date' (([regex]::Matches($cycleText, 'class="to-show"')).Count -eq 2 -and $cycleText.Contains('href="#show-2"') -and $cycleText.Contains('On your list since 1 Feb 2026') -and $cycleText.Contains('Show &lt;2&gt;'))
+    Assert-True 'a list too short for the cycle is stated' ((& $cyclePage @($pool[0]) 2).Contains('no other show ready to watch for 1 of these places') -and (& $cyclePage @() 2).Contains('no show ready to watch for 2 of these places'))
+    Assert-False 'the section is gone once the cycle is complete' (& $cyclePage $pool 0).Contains('id="cycle"')
+
+    $addedPath = Join-Path $showTmp 'series-added.json'
+    [IO.File]::WriteAllText($addedPath, '[{"Text": "Alpha", "Added": "2026-05-04"}]')
+    $dated = Get-PlaylistWantedShows -ListPath $showList -StatePath $showState -Shows $library -AddedPath $addedPath
+    Assert-Equal 'the day a show was added to the note reaches the page' (@($dated.Items.Added) -join '|') '2026-05-04|'
+    [IO.File]::WriteAllText($addedPath, '{broken')
+    Assert-Equal 'a damaged dates file costs only the dates' (Get-PlaylistWantedShows -ListPath $showList -StatePath $showState -Shows $library -AddedPath $addedPath).Items.Count 2
+    $pick = Get-PlaylistWantedShows -ListPath "$showList.none" -StatePath "$showState.picks" -Picks @([pscustomobject]@{ Text = 'Alpha'; TmdbId = '1' })
+    Assert-False 'a pick of the daily review is not in the note' $pick.Items[0].Listed
     Assert-True 'show texts are escaped' ($showText.Contains('A &lt;b&gt;plot&lt;/b&gt;') -and -not $showText.Contains('<b>plot'))
     Assert-True 'storage comes before everything else on the page' ($showText.IndexOf('class="drives"') -gt 0 -and $showText.IndexOf('class="drives"') -lt $showText.IndexOf('<h1>'))
     Assert-Equal 'drive bars are colored by how full they are' (@([regex]::Matches($showText, '<li data-level="(\w+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') 'room|filling|full'
@@ -925,7 +978,7 @@ $wantedTmp = Join-Path ([IO.Path]::GetTempPath()) ('wanted-movies-' + [guid]::Ne
     $pagePath = Join-Path $wantedTmp 'page.html'
     Write-PlaylistDownloadList -Path $pagePath -Movies $first -SearchUrl 'https://example.com/?q={query}'
     $page = [IO.File]::ReadAllText($pagePath)
-    Assert-True 'download page links movies by title and year' ($page.Contains('id="round">Movies, round 1</h2>') -and $page.Contains('https://example.com/?q=remake%202020"') -and $page.Contains('not matched on TMDb'))
+    Assert-True 'download page links movies by title and year' ($page.Contains('id="round">Round 1</h2>') -and $page.Contains('https://example.com/?q=remake%202020"') -and $page.Contains('not matched on TMDb'))
     $names = @('Zulu', 'Mike', 'Alpha', 'Yankee', 'Bravo', 'X-ray', 'Charlie')
     $mk = { param($List) [pscustomobject]@{ Unreleased=0; Missing=@($List | ForEach-Object { [pscustomobject]@{ Title=$_; ReleaseDate='2001-01-01'; Query=$_; Matched=($_ -ne 'Mike'); Id="tmdb://$_"; Poster='/ok.jpg' } }) } }
     $own = { param($List) @($List | ForEach-Object { [pscustomobject]@{ Type='movie'; Ids=@("tmdb://$_") } }) }
@@ -960,7 +1013,7 @@ $wantedTmp = Join-Path ([IO.Path]::GetTempPath()) ('wanted-movies-' + [guid]::Ne
     Assert-False 'episodes alone show no light' ([IO.File]::ReadAllText($pagePath).Contains('class="light"'))
     Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu')) -DownloadItems @([pscustomobject]@{ Show='Some Show'; Season=1; Episode=1; AirDate='' }) -Drives @([pscustomobject]@{ Letter='K'; Free=1GB; Total=2TB })
     $page = [IO.File]::ReadAllText($pagePath)
-    Assert-True 'the light comes first, then episodes, then the movie round' ($page.IndexOf('class="light"') -gt 0 -and $page.IndexOf('class="light"') -lt $page.IndexOf('Some Show</h2>') -and $page.IndexOf('Some Show</h2>') -lt $page.IndexOf('class="round"'))
+    Assert-True 'the light comes first, then the movie round, then episodes' ($page.IndexOf('class="light"') -gt 0 -and $page.IndexOf('class="light"') -lt $page.IndexOf('class="round"') -and $page.IndexOf('class="round"') -lt $page.IndexOf('Some Show</h2>'))
     Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu', 'Mike')) -SyncedChange '2026-01-01T10:00:00.000Z'
     Assert-True 'the page knows how many slots the round has left to fill' ([IO.File]::ReadAllText($pagePath).Contains('data-open="5" data-size="5"'))
     Assert-True 'the page knows which of its changes were synced' ([IO.File]::ReadAllText($pagePath).Contains('data-synced="2026-01-01T10:00:00.000Z"'))

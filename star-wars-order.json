@@ -1,0 +1,42 @@
+{
+  "about": "Viewing order for the Star Wars section. year: when it is set, negative is BBY; it only places titles found later. newSince: titles released from this day on are looked for.",
+  "newSince": "2026-01-01",
+  "eras": [
+    {"name": "Dawn of the Jedi", "from": -30000},
+    {"name": "The High Republic", "from": -500},
+    {"name": "Fall of the Jedi", "from": -99},
+    {"name": "Reign of the Empire", "from": -19},
+    {"name": "Age of Rebellion", "from": 0},
+    {"name": "The New Republic", "from": 5},
+    {"name": "Rise of the First Order", "from": 28},
+    {"name": "New Jedi Order", "from": 36}
+  ],
+  "titles": [
+    {"type": "tv", "tmdbId": "114479", "title": "The Acolyte", "label": "", "year": -132, "when": "132 BBY", "era": "The High Republic"},
+    {"type": "movie", "tmdbId": "1893", "title": "The Phantom Menace", "label": "Episode I", "year": -32, "when": "32 BBY", "era": "Fall of the Jedi"},
+    {"type": "movie", "tmdbId": "1894", "title": "Attack of the Clones", "label": "Episode II", "year": -22, "when": "22 BBY", "era": "Fall of the Jedi"},
+    {"type": "movie", "tmdbId": "12180", "title": "The Clone Wars (movie)", "label": "", "year": -22, "when": "22 BBY", "era": "Fall of the Jedi"},
+    {"type": "tv", "tmdbId": "4194", "title": "The Clone Wars", "label": "", "year": -22, "when": "22 to 19 BBY", "era": "Fall of the Jedi"},
+    {"type": "tv", "tmdbId": "203085", "title": "Tales of the Jedi", "label": "", "year": -19, "when": "Across several years", "era": "Fall of the Jedi"},
+    {"type": "movie", "tmdbId": "1895", "title": "Revenge of the Sith", "label": "Episode III", "year": -19, "when": "19 BBY", "era": "Fall of the Jedi"},
+    {"type": "tv", "tmdbId": "251091", "title": "Tales of the Empire", "label": "", "year": -19, "when": "Across several years", "era": "Reign of the Empire"},
+    {"type": "tv", "tmdbId": "288055", "title": "Tales of the Underworld", "label": "", "year": -19, "when": "Across several years", "era": "Reign of the Empire"},
+    {"type": "tv", "tmdbId": "105971", "title": "The Bad Batch", "label": "", "year": -19, "when": "From 19 BBY", "era": "Reign of the Empire"},
+    {"type": "movie", "tmdbId": "348350", "title": "Solo", "label": "", "year": -10, "when": "10 BBY", "era": "Reign of the Empire"},
+    {"type": "tv", "tmdbId": "92830", "title": "Obi-Wan Kenobi", "label": "", "year": -9, "when": "9 BBY", "era": "Reign of the Empire"},
+    {"type": "tv", "tmdbId": "83867", "title": "Andor", "label": "", "year": -5, "when": "From 5 BBY", "era": "Reign of the Empire"},
+    {"type": "tv", "tmdbId": "60554", "title": "Rebels", "label": "", "year": -5, "when": "From 5 BBY", "era": "Reign of the Empire"},
+    {"type": "movie", "tmdbId": "330459", "title": "Rogue One", "label": "", "year": -1, "when": "1 BBY", "era": "Reign of the Empire"},
+    {"type": "movie", "tmdbId": "11", "title": "A New Hope", "label": "Episode IV", "year": 0, "when": "0 BBY", "era": "Age of Rebellion"},
+    {"type": "movie", "tmdbId": "1891", "title": "The Empire Strikes Back", "label": "Episode V", "year": 3, "when": "3 ABY", "era": "Age of Rebellion"},
+    {"type": "movie", "tmdbId": "1892", "title": "Return of the Jedi", "label": "Episode VI", "year": 4, "when": "4 ABY", "era": "Age of Rebellion"},
+    {"type": "tv", "tmdbId": "82856", "title": "The Mandalorian", "label": "", "year": 9, "when": "About 9 ABY", "era": "The New Republic"},
+    {"type": "tv", "tmdbId": "115036", "title": "The Book of Boba Fett", "label": "", "year": 9, "when": "About 9 ABY", "era": "The New Republic"},
+    {"type": "tv", "tmdbId": "114461", "title": "Ahsoka", "label": "", "year": 9, "when": "About 9 ABY", "era": "The New Republic"},
+    {"type": "tv", "tmdbId": "202879", "title": "Skeleton Crew", "label": "", "year": 9, "when": "About 9 ABY", "era": "The New Republic"},
+    {"type": "tv", "tmdbId": "79093", "title": "Resistance", "label": "", "year": 34, "when": "34 ABY", "era": "Rise of the First Order"},
+    {"type": "movie", "tmdbId": "140607", "title": "The Force Awakens", "label": "Episode VII", "year": 34, "when": "34 ABY", "era": "Rise of the First Order"},
+    {"type": "movie", "tmdbId": "181808", "title": "The Last Jedi", "label": "Episode VIII", "year": 34, "when": "34 ABY", "era": "Rise of the First Order"},
+    {"type": "movie", "tmdbId": "181812", "title": "The Rise of Skywalker", "label": "Episode IX", "year": 35, "when": "35 ABY", "era": "Rise of the First Order"}
+  ]
+}

@@ -30,6 +30,16 @@ function Find-PlaylistWantedShow {
     return [pscustomobject]@{ Id = [string]($best | ForEach-Object id); Shared = [bool]$best.Count }
 }
 
+function Get-PlaylistShowKind {
+    # One type per show. TMDb lists genres in no useful order, so the most telling one wins:
+    # an animated action show is an animation, and Drama only counts when nothing else does.
+    param([string[]]$Genres = @())
+    foreach ($kind in 'Animation', 'Documentary', 'Reality', 'Talk', 'News', 'Kids', 'Comedy', 'Sci-Fi & Fantasy', 'Action & Adventure', 'Crime', 'Mystery', 'War & Politics', 'Western', 'Soap', 'Drama') {
+        if ($kind -in $Genres) { return $kind }
+    }
+    return [string]($Genres | Select-Object -First 1)
+}
+
 function ConvertTo-PlaylistShowFacts {
     param($Detail)
     $today = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
@@ -67,6 +77,7 @@ function ConvertTo-PlaylistShowFacts {
         FirstYear = $(if ($first) { $first.Substring(0, 4) } else { '' }); LastAir = $last
         Seasons = $aired; Episodes = [int](Get-PlaylistProp $Detail 'number_of_episodes' 0); Minutes = $(if ($minutes.Count) { [int]$minutes[0] } else { 0 })
         Genres = (@(Get-PlaylistProp $Detail 'genres' @() | Select-Object -First 2 | ForEach-Object name) -join ', ')
+        Kind = Get-PlaylistShowKind @(Get-PlaylistProp $Detail 'genres' @() | ForEach-Object name)
         Network = [string](@(Get-PlaylistProp $Detail 'networks' @() | Select-Object -First 1 | ForEach-Object name) -join '')
         Overview = [string](Get-PlaylistProp $Detail 'overview' ''); Poster = [string](Get-PlaylistProp $Detail 'poster_path' '')
         ImdbId = [string](Get-PlaylistProp (Get-PlaylistProp $Detail 'external_ids') 'imdb_id' ''); Trailer = $(if ($video.Count) { [string]$video[0].key } else { '' })
@@ -86,9 +97,19 @@ function Get-PlaylistShowChange {
 function Get-PlaylistWantedShows {
     # StatePath keeps the last known facts of each show, so changes can be noticed and an
     # unreachable TMDb leaves the page as it was. Entries that left the note are dropped.
-    param([string]$ListPath, [string]$StatePath, [object[]]$Shows = @())
-    $result = [pscustomobject]@{ Items = @(); Owned = @(); Unmatched = @(); Failed = 0 }
-    if (-not (Test-Path -LiteralPath $ListPath)) { return $result }
+    # Picks are shows picked in the daily review (Text and TmdbId); the note itself comes first.
+    # AddedPath, written by keep_sync.py, tells when each show was written in the note.
+    param([string]$ListPath, [string]$StatePath, [object[]]$Shows = @(), [object[]]$Picks = @(), [string]$AddedPath = '')
+    $result = [pscustomobject]@{ Items = @(); Owned = @(); Unmatched = @(); Failed = 0; Picked = [bool]$Picks.Count }
+    $lines = @(if (Test-Path -LiteralPath $ListPath) { [IO.File]::ReadAllLines($ListPath, [Text.Encoding]::UTF8) })
+    $noted = @($lines | ForEach-Object { $_.Trim() })
+    $picked = @{}; foreach ($show in $Picks) { $picked[[string]$show.Text] = [string]$show.TmdbId }
+    if (-not $lines.Count -and -not $Picks.Count) { return $result }
+    $added = @{}; foreach ($show in $Picks) { $added[[string]$show.Text] = [string](Get-PlaylistProp $show 'Added' '') }
+    if ($AddedPath -and (Test-Path -LiteralPath $AddedPath)) {
+        # Only used to rank, so a damaged file must not cost the whole section.
+        try { foreach ($entry in @([IO.File]::ReadAllText($AddedPath, [Text.Encoding]::UTF8) | ConvertFrom-Json | ForEach-Object { $_ })) { $added[[string]$entry.Text] = [string]$entry.Added } } catch { }
+    }
     $known = @{}; $before = ''
     if (Test-Path -LiteralPath $StatePath) {
         $before = [IO.File]::ReadAllText($StatePath)
@@ -96,13 +117,14 @@ function Get-PlaylistWantedShows {
     }
     $ownedIds = @($Shows | ForEach-Object Ids)
     $keep = @(); $seen = @{}
-    foreach ($line in [IO.File]::ReadAllLines($ListPath, [Text.Encoding]::UTF8)) {
+    foreach ($line in $lines + @($Picks | ForEach-Object Text)) {
         $text = $line.Trim()
         if (-not $text -or $seen.ContainsKey("text:$text")) { continue }
         $seen["text:$text"] = $true
         $entry = $known[$text]
         if (-not $entry) { $entry = [pscustomobject]@{ Text = $text; TmdbId = ''; Shared = $false; Facts = $null; Change = ''; ChangedAt = '' } }
         try {
+            if (-not $entry.TmdbId -and $picked[$text]) { $entry.TmdbId = $picked[$text] }
             if (-not $entry.TmdbId) { $found = Find-PlaylistWantedShow $text; $entry.TmdbId = $found.Id; $entry.Shared = $found.Shared }
             if ($entry.TmdbId) {
                 $facts = ConvertTo-PlaylistShowFacts (Get-PlaylistMetadata "tv/$($entry.TmdbId)?append_to_response=external_ids,videos")
@@ -112,14 +134,17 @@ function Get-PlaylistWantedShows {
             }
         }
         catch { $result.Failed++ }
+        # keep_sync.py deletes these from the note, except a guessed match (Shared).
+        $inPlex = [bool]($entry.TmdbId -and "tmdb://$($entry.TmdbId)" -in $ownedIds)
+        $entry | Add-Member -NotePropertyName InPlex -NotePropertyValue $inPlex -Force
         $keep += $entry
         if (-not $entry.TmdbId -or -not $entry.Facts) { $result.Unmatched += $text; continue }
         if ($seen.ContainsKey($entry.TmdbId)) { continue }
         $seen[$entry.TmdbId] = $true
-        if ("tmdb://$($entry.TmdbId)" -in $ownedIds) { $result.Owned += $entry.Facts.Title; continue }
+        if ($inPlex) { $result.Owned += $entry.Facts.Title; continue }
         $item = $entry.Facts.PSObject.Copy()
         $fresh = $entry.ChangedAt -and [datetime]$entry.ChangedAt -gt (Get-Date).AddDays(-45)
-        $extra = @{ Id = $entry.TmdbId; Note = $text; Shared = [bool]$entry.Shared; Change = $(if ($fresh) { $entry.Change } else { '' }); ChangedAt = $entry.ChangedAt; ReleaseDate = $entry.Facts.LastAir; News = @() }
+        $extra = @{ Id = $entry.TmdbId; Note = $text; Listed = $text -in $noted; Shared = [bool]$entry.Shared; Change = $(if ($fresh) { $entry.Change } else { '' }); ChangedAt = $entry.ChangedAt; ReleaseDate = $entry.Facts.LastAir; Added = [string]$added[$text]; News = @() }
         foreach ($name in $extra.Keys) { $item | Add-Member -NotePropertyName $name -NotePropertyValue $extra[$name] -Force }
         $result.Items += $item
     }
@@ -218,6 +243,8 @@ function Get-PlaylistNextEpisode {
         LastDate = [string]@($watched | ForEach-Object Seen | Sort-Object | Select-Object -Last 1)[0]
         Next = $(if ($rest.Count) { $rest[0] }); Out = [bool]($rest.Count -and $rest[0].Date -and $rest[0].Date -le $today)
         Left = @($rest | Where-Object { $_.Date -and $_.Date -le $today }).Count
+        # The next episode opens a season that is completely out: look for the whole season.
+        WholeSeason = [bool]($rest.Count -and $rest[0].S -ne $all[$last].S -and -not @($rest | Where-Object { $_.S -eq $rest[0].S -and (-not $_.Date -or $_.Date -gt $today) }).Count)
     }
 }
 
@@ -285,18 +312,73 @@ function Get-PlaylistShowScore {
     return [int][math]::Round(($all | Measure-Object -Average).Average)
 }
 
+function Select-PlaylistCycleShows {
+    # As many shows as the cycle lacks, best first. Scores decide; the newest entry of the list
+    # gets 10 points more, the oldest none, the others in between. Shows without any score come
+    # last. No type repeats while another type is left. Only a show with an episode out that the user has not watched can fill a slot.
+    param([object[]]$Items = @(), [int]$Needed)
+    if ($Needed -lt 1) { return }
+    $ready = @($Items | Where-Object {
+        $progress = Get-PlaylistProp $_ 'Progress'
+        $_.Phase -ne 'soon' -and $_.Seasons -gt 0 -and (-not $progress -or ($progress.Next -and $progress.Out))
+    })
+    $days = @($ready | ForEach-Object { [string](Get-PlaylistProp $_ 'Added' '') } | Where-Object { $_ } | Sort-Object -Unique)
+    $ranked = @($ready | ForEach-Object {
+        $score = Get-PlaylistShowScore (Get-PlaylistProp $_ 'Rating')
+        $day = [string](Get-PlaylistProp $_ 'Added' '')
+        $recent = if ($day -and $days.Count -gt 1) { 10 * [array]::IndexOf($days, $day) / ($days.Count - 1) } else { 0 }
+        [pscustomobject]@{ Item = $_; Score = $score; Added = $day; Rank = $score + $recent; Kind = [string](Get-PlaylistProp $_ 'Kind' '') }
+    } | Sort-Object @{ Expression = { $_.Score -ge 0 }; Descending = $true }, @{ Expression = 'Rank'; Descending = $true }, @{ Expression = 'Added'; Descending = $true }, @{ Expression = { $_.Item.Title } })
+    $used = @{}
+    while ($Needed-- -gt 0 -and $ranked.Count) {
+        # The best show of the least used type.
+        $fewest = ($ranked | ForEach-Object { [int]$used[$_.Kind] } | Measure-Object -Minimum).Minimum
+        $pick = @($ranked | Where-Object { [int]$used[$_.Kind] -eq $fewest })[0]
+        $used[$pick.Kind] = 1 + [int]$used[$pick.Kind]
+        $ranked = @($ranked | Where-Object { $_ -ne $pick })
+        $pick
+    }
+}
+
+function Get-PlaylistCycleSection {
+    # Cycle holds Number, Filled, Size and Needed. Each pick links to its full card below.
+    param($Cycle, [object[]]$Items = @(), [scriptblock]$Encode, [scriptblock]$Poster, [scriptblock]$Scores)
+    $dot = ' ' + [char]0xB7 + ' '
+    $needed = [int]$Cycle.Needed
+    $picks = @(Select-PlaylistCycleShows -Items $Items -Needed $needed)
+    $word = if ($needed -eq 1) { 'show' } else { 'shows' }
+    $html = "<section id=`"cycle`"><div class=`"head`"><h2>Add $needed $word to continue cycle $($Cycle.Number)</h2><p>$($Cycle.Filled) of $($Cycle.Size) shows are in it</p></div>"
+    if ($picks.Count) { $html += '<ul class="shows">' }
+    foreach ($pick in $picks) {
+        $item = $pick.Item; $progress = Get-PlaylistProp $item 'Progress'
+        $count = if ($progress) { [int]$progress.Left } else { [int]$item.Episodes }
+        $facts = @(@($item.FirstYear, $item.Genres, "$count episode$(if ($count -ne 1) { 's' })$(if ($progress) { ' left' })") | Where-Object { $_ }) -join $dot
+        $day = [datetime]::MinValue
+        $since = if ([datetime]::TryParseExact($pick.Added, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$day)) { "<p class=`"facts`">On your list since $($day.ToString('d MMM yyyy', [Globalization.CultureInfo]::InvariantCulture))</p>" } else { '' }
+        $html += "<li class=`"show`"><div class=`"thumb`">$(& $Poster $item.Poster $item.Title 'w185')</div><div><h2>$(& $Encode $item.Title)</h2>$(& $Scores (Get-PlaylistProp $item 'Rating') $item.Title)<p class=`"facts`">$(& $Encode $facts)</p>$since<a class=`"to-show`" href=`"#show-$($item.Id)`">Details and search</a></div></li>"
+    }
+    if ($picks.Count) { $html += '</ul>' }
+    if ($picks.Count -lt $needed) {
+        $left = $needed - $picks.Count
+        $html += "<p class=`"facts more`">Your list has no $(if ($picks.Count) { 'other ' })show ready to watch for $left of these places. Add more to your S&eacute;ries note.</p>"
+    }
+    return $html + '</section>'
+}
+
 function Get-PlaylistShowsSection {
     # The helpers are the page's own script blocks, so everything looks and links alike.
-    param($Wanted, [string]$SearchUrl, [scriptblock]$Encode, [scriptblock]$Poster, [scriptblock]$Scores, [scriptblock]$SearchLink)
+    param($Wanted, [string]$SearchUrl, [scriptblock]$Encode, [scriptblock]$Poster, [scriptblock]$Scores)
     $dot = ' ' + [char]0xB7 + ' '
     $today = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
     $items = @($Wanted.Items | Sort-Object @{ Expression = { Get-PlaylistShowScore (Get-PlaylistProp $_ 'Rating') }; Descending = $true }, Title)
     $link = { param($Url, $Class, $Text) "<a href=`"$(& $Encode $Url)`" target=`"_blank`" rel=`"noopener noreferrer`" class=`"$Class`">$Text</a>" }
-    $html = @('<section id="shows"><div class="head"><h2>Shows to consider</h2><p>From your S&eacute;ries note</p></div>')
+    # 2026-12-29 reads as 29 Dec 2026.
+    $nice = { param($Text) [regex]::Replace([string]$Text, '\b\d{4}-\d\d-\d\d\b', { param($m) $day = [datetime]::MinValue; if ([datetime]::TryParse($m.Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$day)) { $day.ToString('d MMM yyyy', [Globalization.CultureInfo]::InvariantCulture) } else { $m.Value } }) }
+    $html = @('<section id="shows"><div class="head"><h2>Shows to consider</h2><p>From your S&eacute;ries note' + $(if (Get-PlaylistProp $Wanted 'Picked' $false) { ' and the daily review' }) + '</p></div>')
 
     $news = @($items | Where-Object Change | ForEach-Object { [pscustomobject]@{ Date = $_.ChangedAt; Title = $_.Title; Text = $_.Change; Id = $_.Id } } | Sort-Object Date -Descending)
     if ($news.Count) {
-        $html += '<div class="changes"><h3>What changed lately</h3><ul>' + (-join @($news | Select-Object -First 8 | ForEach-Object { "<li><a href=`"#show-$($_.Id)`">$(& $Encode $_.Title)</a> $(& $Encode $_.Text)<span class=`"date`">$($_.Date)</span></li>" })) + '</ul></div>'
+        $html += '<div class="changes"><h3>What changed lately</h3><ul>' + (-join @($news | Select-Object -First 8 | ForEach-Object { "<li><a href=`"#show-$($_.Id)`">$(& $Encode $_.Title)</a> $(& $Encode (& $nice $_.Text))<span class=`"date`">$(& $nice $_.Date)</span></li>" })) + '</ul></div>'
     }
     if ($items.Count) {
         $groups = [ordered]@{ all = 'All'; started = 'Already started'; finished = 'Finished'; more = 'More coming'; canceled = 'Canceled'; open = 'No new season yet' }
@@ -305,7 +387,7 @@ function Get-PlaylistShowsSection {
             $key = $_; $count = @($items | Where-Object { $key -eq 'all' -or ($key -eq 'started' -and (Get-PlaylistProp $_ 'Progress')) -or (& $group $_.Phase) -eq $key }).Count
             if ($count) { "<button type=`"button`" class=`"drop`" data-show=`"$key`" aria-pressed=`"$(if ($key -eq 'all') { 'true' } else { 'false' })`">$($groups[$key]) $count</button>" }
         })) + '</div><label>Sort by <select id="order"><option value="score">Best scores</option><option value="hours">Shortest to watch</option><option value="news">Latest news</option><option value="name">Name</option></select></label></div>'
-        $html += '<ul class="cands">'
+        $html += '<ul id="shows-pending" class="rows"></ul><ul class="cands">'
         foreach ($item in $items) {
             $hours = if ($item.Minutes -and $item.Episodes) { [math]::Max(1, [math]::Round($item.Minutes * $item.Episodes / 60)) } else { 0 }
             $progress = Get-PlaylistProp $item 'Progress'
@@ -313,37 +395,55 @@ function Get-PlaylistShowsSection {
             $left = if ($progress) { [math]::Round($item.Minutes * $progress.Left / 60, 1) } else { $hours }
             $years = $item.FirstYear
             if ($item.Phase -in 'finished', 'canceled' -and $item.LastAir -and $item.LastAir.Substring(0, 4) -ne $years) { $years += [char]0x2013 + $item.LastAir.Substring(0, 4) }
-            $facts = @($years)
-            if ($item.Seasons) { $facts += "$($item.Seasons) season$(if ($item.Seasons -ne 1) { 's' }), $($item.Episodes) episodes" }
-            if ($hours) { $facts += "about $hours h" }
-            $facts = @(($facts + @($item.Genres, $item.Network)) | Where-Object { $_ }) -join $dot
-            $say = $item.Say
-            if ($item.Phase -eq 'open' -and $item.LastAir) { $say += ". Last aired $($item.LastAir)" }
+            $facts = @(@($years, $item.Genres, $item.Network) | Where-Object { $_ }) -join $dot
+            $length = @($(if ($item.Seasons) { "$($item.Seasons) season$(if ($item.Seasons -ne 1) { 's' })"; "$($item.Episodes) episodes" }; if ($hours) { "about $hours h" }) | Where-Object { $_ }) -join $dot
+            $say = & $nice $item.Say
+            if ($item.Phase -eq 'open' -and $item.LastAir) { $say = "No new season yet, last aired $(& $nice $item.LastAir)" }
             $latest = @(@($item.News | ForEach-Object Date) + @($(if ($item.Change) { $item.ChangedAt })) | Where-Object { $_ } | Sort-Object | Select-Object -Last 1) -join ''
-            $html += "<li class=`"cand`" id=`"show-$($item.Id)`" data-group=`"$(& $group $item.Phase)`" data-score=`"$(Get-PlaylistShowScore (Get-PlaylistProp $item 'Rating'))`" data-started=`"$([int][bool]$progress)`" data-hours=`"$(([double]$left).ToString([Globalization.CultureInfo]::InvariantCulture))`" data-news=`"$latest`"><div class=`"thumb`">$(& $Poster $item.Poster $item.Title 'w185')</div><div class=`"what`"><h3 class=`"title`">$(& $Encode $item.Title)</h3>"
+            # The poster itself, out of focus, colors the card.
+            $glow = if ($item.Poster -match '^/[\w.-]+$') { " style=`"--poster:url('https://image.tmdb.org/t/p/w92$($item.Poster)')`"" } else { '' }
+            # Only shows written in the note can be removed from it.
+            $listed = if (Get-PlaylistProp $item 'Listed' $false) { " data-listed=`"$(& $Encode $item.Note)`"" } else { '' }
+            $html += "<li class=`"cand`" id=`"show-$($item.Id)`" data-group=`"$(& $group $item.Phase)`" data-score=`"$(Get-PlaylistShowScore (Get-PlaylistProp $item 'Rating'))`" data-started=`"$([int][bool]$progress)`" data-hours=`"$(([double]$left).ToString([Globalization.CultureInfo]::InvariantCulture))`" data-news=`"$latest`"$listed$glow><div class=`"thumb`">$(& $Poster $item.Poster $item.Title 'w342')</div><div class=`"what`"><h3 class=`"title`">$(& $Encode $item.Title)</h3>"
             if ($item.Original) { $html += "<span class=`"original`" dir=`"auto`">$(& $Encode $item.Original)</span>" }
-            $html += "<p class=`"facts`">$(& $Encode $facts)</p>$(& $Scores (Get-PlaylistProp $item 'Rating') $item.Title)<p class=`"phase`" data-phase=`"$($item.Phase)`">$(& $Encode $say)</p>"
+            $html += "<p class=`"facts`">$(& $Encode $facts)</p><p class=`"facts`">$(& $Encode $length)</p><div class=`"line`">$(& $Scores (Get-PlaylistProp $item 'Rating') $item.Title)<span class=`"phase`" data-phase=`"$($item.Phase)`">$(& $Encode $say)</span></div>"
+            $searchName = $item.Title; $searchText = 'Search'; $findUrl = Get-PlaylistSearchUrl -Template $SearchUrl -Show $item.Title
             if ($progress) {
-                $code = { param($Episode) 'S{0:00}E{1:00}' -f [int]$Episode.S, [int]$Episode.E }
-                $line = if ($progress.Next -and $progress.Out) {
-                    $label = "$(& $code $progress.Next) $($progress.Next.Title)".Trim()
-                    $url = Get-PlaylistSearchUrl -Template $SearchUrl -Show $item.Title -Season $progress.Next.S -Episode $progress.Next.E
-                    'Next to watch: ' + $(if ($url -match '^https?://') { & $link $url 'headline' (& $Encode $label) } else { & $Encode $label })
+                $next = $progress.Next; $name = ''
+                $code = if ($next) { 'S{0:00}E{1:00}' -f [int]$next.S, [int]$next.E } else { '' }
+                if ($next -and $progress.Out) {
+                    $line = "Next: $code"; $name = [string]$next.Title
+                    # A season still airing may have episodes Plex does not list yet.
+                    if ($progress.WholeSeason -and -not ($item.Phase -eq 'airing' -and $item.Season -eq $next.S)) {
+                        $searchText = 'Search S{0:00}' -f [int]$next.S
+                        $findUrl = Get-PlaylistSearchUrl -Template $SearchUrl -Show $item.Title -Season $next.S
+                    }
+                    else { $searchText = "Search $code"; $findUrl = Get-PlaylistSearchUrl -Template $SearchUrl -Show $item.Title -Season $next.S -Episode $next.E }
+                    $searchName = "$($item.Title) $($searchText.Substring(7))"
                 }
-                elseif ($progress.Next) { & $Encode "Up to date. $(& $code $progress.Next) $(if ($progress.Next.Date) { "airs $($progress.Next.Date)" } else { 'has no date yet' })" }
-                else { 'You have watched it all' }
-                $about = @("$($progress.Watched) watched, last $(& $code $progress.Last)$(if ($progress.LastDate) { ", most recently $($progress.LastDate)" })")
-                if ($progress.Left) { $about += "$($progress.Left) left$(if ($item.Minutes) { ", about $([math]::Max(1, [math]::Round($left))) h" })" }
-                if ($progress.Holes) { $about += "$($progress.Holes) earlier not marked as watched" }
-                $html += "<p class=`"next`"><strong>$line</strong><span class=`"facts`">$(& $Encode ($about -join $dot))</span></p>"
+                else {
+                    $findUrl = ''
+                    $line = if ($next) { "Up to date, $code $(if ($next.Date) { "airs $(& $nice $next.Date)" } else { 'has no date yet' })" } else { 'You have watched it all' }
+                }
+                $done = $progress.Watched + $progress.Holes; $share = [int][math]::Round(100 * $done / [math]::Max(1, $done + $progress.Left))
+                $about = if ($progress.Left) { "$($progress.Left) episode$(if ($progress.Left -ne 1) { 's' }) left$(if ($item.Minutes) { ", about $([math]::Max(1, [math]::Round($left))) h" })" } else { '' }
+                if ($about) { $about = "<p class=`"facts`">$about</p>" }
+                $tip = "$($progress.Watched) marked as watched in Plex, last S{0:00}E{1:00}" -f [int]$progress.Last.S, [int]$progress.Last.E
+                if ($progress.LastDate) { $tip += ", most recently $(& $nice $progress.LastDate)" }
+                if ($progress.Holes) { $tip += ". $($progress.Holes) earlier ones are not marked." }
+                $html += "<div class=`"next`" title=`"$(& $Encode $tip)`"><p><strong>$line</strong>$(if ($name) { "<span>$(& $Encode $name)</span>" })</p><i><u style=`"width:$share%`"></u></i>$about</div>"
             }
             if ($item.Shared -and -not $progress) { $html += '<p class="facts">Not sure this is the show you meant by &quot;' + (& $Encode $item.Note) + '&quot;. If it is not, write its full name and year in the note.</p>' }
             if ($item.Overview) { $html += "<p class=`"plot`" title=`"$(& $Encode $item.Overview)`">$(& $Encode $item.Overview)</p>" }
-            if (@($item.News).Count) {
-                $html += '<ul class="news">' + (-join @($item.News | ForEach-Object { if ($_.Url -match '^https://news\.google\.com/') { "<li>$(& $link $_.Url 'headline' (& $Encode $_.Title))<span class=`"date`">$(& $Encode $_.Source), $(& $Encode $_.Date)</span></li>" } })) + '</ul>'
+            $heads = @($item.News | Where-Object { $_.Url -match '^https://news\.google\.com/' } | ForEach-Object { "<p>$(& $link $_.Url 'headline' (& $Encode $_.Title)) <span class=`"date`">$(& $Encode $_.Source), $(& $nice $_.Date)</span></p>" })
+            if ($heads.Count) {
+                $html += "<div class=`"news`">$($heads[0])"
+                if ($heads.Count -gt 1) { $html += "<details><summary>$($heads.Count - 1) more headline$(if ($heads.Count -gt 2) { 's' })</summary>$(-join @($heads | Select-Object -Skip 1))</details>" }
+                $html += '</div>'
             }
+            $search = if ($findUrl -match '^https?://') { "<a href=`"$(& $Encode $findUrl)`" target=`"_blank`" rel=`"noopener noreferrer`" class=`"go$(if ($progress) { ' main' })`" aria-label=`"Search for $(& $Encode $searchName)`">$searchText</a>" }
             $trailer = if ($item.Trailer) { & $link "https://www.youtube.com/watch?v=$($item.Trailer)" 'go' 'Trailer' }
-            $html += "<div class=`"acts`">$trailer$(& $SearchLink (Get-PlaylistSearchUrl -Template $SearchUrl -Show $item.Title) $item.Title 'go')</div></div></li>"
+            $html += "<div class=`"acts`">$search$trailer</div></div></li>"
         }
         $html += '</ul>'
     }

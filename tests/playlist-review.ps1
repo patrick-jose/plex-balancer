@@ -1,0 +1,113 @@
+# The daily review: random pool, answers from the page, and the JustWatch import. Offline.
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '_helpers.ps1')
+. (Join-Path $script:TestRoot 'playlist-lib.ps1')
+function Assert-Refused { param([string]$Label, [scriptblock]$Action) $refused = $false; try { [void](& $Action) } catch { $refused = $true }; Assert-True $Label $refused }
+
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ('playlist-review-' + [guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory $tmp)
+try {
+    $script:Asked = 0; $script:Down = $false
+    function Get-PlaylistMetadata {
+        param([string]$Path)
+        $script:Asked++
+        if ($script:Down) { throw 'offline' }
+        if ($Path -like 'search/*') { return [pscustomobject]@{ results = @() } }
+        $id = [int]([regex]::Match($Path, '^tv/(\d+)').Groups[1].Value)
+        return [pscustomobject]@{ id = $id; name = "Show <$id>"; original_name = "Show <$id>"; status = 'Ended'; type = 'Scripted'; first_air_date = '2019-01-01'; last_air_date = '2021-02-02'
+            seasons = @([pscustomobject]@{ season_number = 1; air_date = '2019-01-01' }); next_episode_to_air = $null; number_of_episodes = 10; episode_run_time = @(60); original_language = 'en'; overview = 'A </script><b>plot</b>'
+            poster_path = '/p.jpg'; external_ids = [pscustomobject]@{ imdb_id = "tt$id" } }
+    }
+    $listPath = Join-Path $tmp 'justwatch.json'; $statePath = Join-Path $tmp 'review.json'; $changesPath = Join-Path $tmp 'page-changes.json'
+    $export = Join-Path $tmp 'export.json'
+    $save = {
+        param([int[]]$Ids, [string]$To)
+        $shows = @($Ids | ForEach-Object { [ordered]@{ id = "ts$_"; title = "Show $_"; year = 2019; path = "/br/serie/show-$_"; tmdbId = $(if ($_ -eq 60) { '' } else { "$_" }); imdbId = '' } })
+        [IO.File]::WriteAllText($To, (ConvertTo-Json -InputObject ([ordered]@{ app = 'plex-balancer-justwatch'; total = $shows.Count; shows = $shows }) -Depth 5))
+    }
+    $answer = {
+        param([object[]]$Events)
+        [IO.File]::WriteAllText($changesPath, (ConvertTo-Json -InputObject ([ordered]@{ app = 'plex-balancer'; changes = @(); shows = @($Events) }) -Depth 5))
+    }
+    $event = { param($Second, $Id, $Choice, $Next = $false) [ordered]@{ at = '2026-01-01T10:00:{0:00}.000Z' -f $Second; id = $Id; choice = $Choice; next = $Next } }
+    $review = { param($Pool = 10, $PerRun = 5, $Library = @()) Get-PlaylistReview -ListPath $listPath -StatePath $statePath -ChangesPath $changesPath -PoolSize $Pool -PerRun $PerRun -Shows $Library }
+
+    Assert-True 'without a JustWatch list there is no review' ($null -eq (& $review))
+    & $save (1..60) $listPath
+    $script:Down = $true
+    $r = & $review
+    Assert-True 'without TMDb the review stops asking early and stays empty' ($r.Items.Count -eq 0 -and $r.Failed -eq 3 -and $script:Asked -eq 3 -and $r.Left -eq 60)
+    $script:Down = $false
+    $r = & $review
+    Assert-True 'a run prepares only a few shows' ($r.Items.Count -eq 5 -and $r.Left -eq 60)
+    $first = @($r.Items.Id)
+    $r = & $review
+    Assert-True 'prepared shows stay until answered' ($r.Items.Count -eq 10 -and -not (Compare-Object $first @($r.Items.Id | Select-Object -First 5)))
+    $script:Asked = 0
+    Assert-True 'a full pool asks TMDb for nothing' ((& $review).Items.Count -eq 10 -and $script:Asked -eq 0)
+    $orders = @(1..5 | ForEach-Object { Remove-Item -LiteralPath $statePath; (@((& $review).Items.Id) -join ',') } | Select-Object -Unique)
+    Assert-True 'the shows are picked at random' ($orders.Count -gt 1)
+
+    [void](& $review)
+    $ids = @((& $review).Items.Id)
+    & $answer @((& $event 1 $ids[0] 'keep' $true), (& $event 2 $ids[1] 'remove'), (& $event 3 $ids[2] 'later'), (& $event 4 $ids[3] 'keep'), (& $event 5 'ts999' 'remove'), (& $event 6 $ids[4] 'nonsense'))
+    $r = & $review 10 0
+    Assert-True 'answers from the page are stored' ($r.Kept.Count -eq 2 -and $r.Removed.Count -eq 1 -and $r.Removed[0].Id -eq $ids[1] -and $r.Applied -eq '2026-01-01T10:00:06.000Z')
+    Assert-True '"Not sure" leaves the pool but still counts as open' ($r.Left -eq 57 -and $r.Items.Count -eq 6 -and $ids[2] -notin $r.Items.Id)
+    Assert-True 'only the shows picked for it join the shows to consider' ($r.Next.Count -eq 1 -and $r.Next[0].TmdbId -eq $ids[0].Substring(2))
+    $r = & $review 60 60
+    Assert-True 'decided shows never return, "Not sure" only after the rest' ($r.Items.Count -eq 57 -and $r.Items[-1].Id -eq $ids[2] -and -not @($r.Items.Id | Where-Object { $_ -in $ids[0], $ids[1], $ids[3] }).Count)
+    Assert-True 'a show TMDb does not know can still be reviewed' (@($r.Items | Where-Object { $_.Id -eq 'ts60' -and $_.Title -eq 'Show 60' }).Count -eq 1 -or 'ts60' -in $ids)
+    & $answer @((& $event 2 $ids[1] 'keep'), (& $event 7 $ids[3] 'clear'))
+    $r = & $review 60 60
+    Assert-True 'an answer is applied once, and undo opens the show again' ($r.Removed.Count -eq 1 -and $r.Kept.Count -eq 1 -and $ids[3] -in $r.Items.Id)
+    [IO.File]::WriteAllText($changesPath, '{broken')
+    Assert-True 'a damaged answers file loses nothing' ((& $review).Kept.Count -eq 1)
+
+    $r = & $review 60 60 @([pscustomobject]@{ Ids = @('tmdb://' + $ids[3].Substring(2)) })
+    Assert-True 'a show already in Plex is marked' (@($r.Items | Where-Object InPlex).Count -eq 1 -and @($r.Items | Where-Object InPlex)[0].Id -eq $ids[3])
+
+    $page = Join-Path $tmp 'page.html'
+    Write-PlaylistDownloadList -Path $page -Review $r
+    $text = [IO.File]::ReadAllText($page)
+    $json = [regex]::Match($text, '(?s)id="review-data">(.*?)</script>').Groups[1].Value | ConvertFrom-Json
+    Assert-True 'the page carries the state and the cleanup script' ($json.left -eq 58 -and $json.kept.Count -eq 1 -and $json.removed.Count -eq 1 -and $json.script.Contains('/*REMOVE*/[]'))
+    Assert-True 'show texts are escaped in the review' ($text.Contains('A &lt;/script&gt;&lt;b&gt;plot') -and $text.Contains('Show &lt;'))
+    Assert-Equal 'all cards start hidden, so the list never shows at once' ([regex]::Matches($text, '<li class="cand" data-review="[^"]+" tabindex="-1" hidden')).Count $r.Items.Count
+
+    Assert-True 'without the automatic sync the page offers the manual cleanup' ($text -match '</p><p><button type="button" class="drop" id="review-copy"')
+    [IO.File]::WriteAllText((Join-Path $tmp 'justwatch-sync.json'), '{"LastSuccess":"2026-01-02T03:04:05","Error":""}')
+    Write-PlaylistDownloadList -Path $page -Review (& $review 60 60)
+    $synced = [IO.File]::ReadAllText($page)
+    Assert-True 'with it, removal needs no more steps' ($synced.Contains('Last synced: 2026-01-02 03:04.') -and $synced -match '<p hidden><button type="button" class="drop" id="review-copy"')
+    Write-PlaylistDownloadList -Path $page -Review $r -Shows ([pscustomobject]@{ Items = @(); Owned = @(); Unmatched = @('Some Show') })
+    $both = [IO.File]::ReadAllText($page)
+    Assert-True 'the review is the first section after the title' ($both.IndexOf('<h1>') -gt 0 -and $both.IndexOf('id="area-review"') -gt $both.IndexOf('<h1>') -and $both.IndexOf('<section id="review"') -lt $both.IndexOf('<section id="shows"'))
+    $all = [pscustomobject]@{ Show = 'Late Show'; Season = 1; Episode = 2; AirDate = '2026-01-01' }
+    Write-PlaylistDownloadList -Path $page -Review $r -DownloadItems @($all) -Movies ([pscustomobject]@{ Missing = @(); Unreleased = 0 }) -Shows ([pscustomobject]@{ Items = @(); Owned = @(); Unmatched = @('Some Show') })
+    $areas = @([regex]::Matches([IO.File]::ReadAllText($page), 'class="area" id="area-(\w+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|'
+    Assert-Equal 'the areas follow the order review, movies, shows' $areas 'review|movies|series'
+    # Picked shows join the ones from the note, by their exact id.
+    $note = Join-Path $tmp 'series.txt'
+    $w = Get-PlaylistWantedShows -ListPath $note -StatePath (Join-Path $tmp 'series-tmdb.json') -Picks $r.Next
+    Assert-True 'a picked show is considered even without the note' ($w.Items.Count -eq 1 -and $w.Items[0].Id -eq $ids[0].Substring(2) -and $w.Picked)
+    Assert-True 'nothing is written to the note' (-not (Test-Path -LiteralPath $note))
+
+    $import = Join-Path $script:TestRoot 'justwatch-import.ps1'
+    $left = @(1..60 | Where-Object { "ts$_" -ne $ids[1] -and "ts$_" -ne $ids[0] })
+    & $save $left $export
+    [void](& $import -Path $export -DataDirectory $tmp)
+    $r = & $review 60 60
+    Assert-True 'a removal is finished once JustWatch no longer lists the show' ($r.Removed.Count -eq 0 -and $r.Total -eq 58)
+    Assert-Equal 'a kept show stays kept after it leaves the list' $r.Kept.Count 1
+    & $save (1..5) $export
+    Assert-Refused 'a list that shrank by more than half is refused' { & $import -Path $export -DataDirectory $tmp }
+    & $answer @($r.Items | Select-Object -First 50 | ForEach-Object -Begin { $n = 9 } -Process { $n++; & $event $n $_.Id 'remove' })
+    [void](& $review)
+    & $save @($r.Items | Select-Object -Skip 50 | ForEach-Object { [int]$_.Id.Substring(2) }) $export
+    Assert-True 'shows marked for removal may leave in large numbers' ((& $import -Path $export -DataDirectory $tmp) -match 'JustWatch list saved')
+    [IO.File]::WriteAllText($export, '{"app":"other","shows":[]}')
+    Assert-Refused 'another file is not accepted' { & $import -Path $export -DataDirectory $tmp }
+}
+finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
+Write-TestResult 'playlist-review'

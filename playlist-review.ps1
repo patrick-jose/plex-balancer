@@ -1,0 +1,197 @@
+# Daily review of the JustWatch shows not started yet (playlist-data\justwatch.json).
+# Loaded by playlist-lib.ps1. The page shows a few random shows a day to keep or remove; the
+# answers arrive in page-changes.json and are kept for good in review.json. JustWatch itself
+# only changes when the user runs justwatch-export.js there, copied from the page.
+
+function Get-PlaylistReview {
+    # A small random pool is prepared here, so the page needs facts for a few shows only.
+    param([string]$ListPath, [string]$StatePath, [string]$ChangesPath, [object[]]$Shows = @(), [int]$PoolSize = 90, [int]$PerRun = 30)
+    if (-not (Test-Path -LiteralPath $ListPath)) { return $null }
+    $list = [IO.File]::ReadAllText($ListPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $listed = @{}; foreach ($show in @($list.shows)) { $listed[[string]$show.id] = $show }
+    $applied = ''; $choices = @{}; $pool = @(); $before = ''
+    if (Test-Path -LiteralPath $StatePath) {
+        $before = [IO.File]::ReadAllText($StatePath)
+        $saved = $before | ConvertFrom-Json
+        $applied = [string]$saved.Applied
+        foreach ($choice in @($saved.Choices | Where-Object { $_ })) { $choices[[string]$choice.Id] = $choice }
+        $pool = @($saved.Pool | Where-Object { $_ })
+    }
+
+    # A damaged file must not lose the review; the page writes it again.
+    $events = @()
+    if (Test-Path -LiteralPath $ChangesPath) {
+        try { $events = @(Get-PlaylistProp ([IO.File]::ReadAllText($ChangesPath, [Text.Encoding]::UTF8) | ConvertFrom-Json) 'shows' @() | Where-Object { $_ }) } catch { }
+    }
+    $events = @($events | Where-Object { [string]$_.at -match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$' -and [string]::CompareOrdinal([string]$_.at, $applied) -gt 0 } | Sort-Object { [string]$_.at })
+    foreach ($event in $events) {
+        $applied = [string]$event.at
+        $id = [string]$event.id
+        $show = $listed[$id]; $old = $choices[$id]
+        if (-not $show -and -not $old) { continue }
+        if ($event.choice -eq 'clear') { $choices.Remove($id); continue }
+        if ($event.choice -notin 'keep', 'remove', 'later') { continue }
+        $known = @($pool | Where-Object { $_.Id -eq $id } | Select-Object -First 1)
+        $tmdb = if ($show -and $show.tmdbId) { [string]$show.tmdbId } elseif ($known.Count -and $known[0].TmdbId) { [string]$known[0].TmdbId } elseif ($old) { [string]$old.TmdbId } else { '' }
+        $choices[$id] = [pscustomobject]@{
+            Id = $id; Title = $(if ($show) { [string]$show.title } else { [string]$old.Title }); Year = $(if ($show) { [int]$show.year } else { [int]$old.Year })
+            TmdbId = $tmdb; Choice = [string]$event.choice; Next = [bool]($event.choice -eq 'keep' -and (Get-PlaylistProp $event 'next' $false)); At = $applied
+        }
+        if ($event.choice -eq 'later') { $pool = @($pool | Where-Object { $_.Id -ne $id }) }
+    }
+    # Gone from JustWatch, so that removal is finished. A kept show stays kept: it may just have been started.
+    foreach ($id in @($choices.Keys)) { if ($choices[$id].Choice -ne 'keep' -and -not $listed.ContainsKey($id)) { $choices.Remove($id) } }
+
+    $decided = { param($Id) $choices.ContainsKey($Id) -and $choices[$Id].Choice -ne 'later' }
+    $pool = @($pool | Where-Object { $listed.ContainsKey([string]$_.Id) -and -not (& $decided ([string]$_.Id)) })
+    $inPool = @{}; foreach ($entry in $pool) { $inPool[[string]$entry.Id] = $true }
+    $want = [math]::Min($PerRun, $PoolSize - $pool.Count)
+    $new = @()
+    if ($want -gt 0) {
+        $open = @($listed.Keys | Where-Object { -not $inPool[$_] -and -not $choices.ContainsKey($_) })
+        if ($open.Count) { $new = @($open | Get-Random -Count ([math]::Min($want, $open.Count))) }
+        # "Not sure" comes back only after everything else, and never on the same day.
+        if ($new.Count -lt $want) {
+            $limit = (Get-Date).ToUniversalTime().AddDays(-1).ToString('yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+            $new += @($choices.Values | Where-Object { $_.Choice -eq 'later' -and -not $inPool[$_.Id] -and [string]::CompareOrdinal($_.At, $limit) -lt 0 } | Sort-Object At | Select-Object -First ($want - $new.Count) | ForEach-Object Id)
+        }
+    }
+    $stale = @($pool | Where-Object { [datetime]$_.At -lt (Get-Date).AddDays(-7) } | Select-Object -First $PerRun | ForEach-Object Id)
+    $failed = 0; $worked = 0
+    foreach ($id in @($new) + @($stale)) {
+        # Without TMDb there is no point in asking for every show.
+        if ($failed -ge 3 -and -not $worked) { break }
+        $show = $listed[$id]
+        $entry = [pscustomobject]@{ Id = $id; TmdbId = [string]$show.tmdbId; Guess = $false; Facts = $null; At = (Get-Date).ToString('o') }
+        try {
+            if (-not $entry.TmdbId) { $entry.TmdbId = [string](Find-PlaylistWantedShow ("$($show.title) $(if ($show.year) { $show.year })".Trim())).Id; $entry.Guess = [bool]$entry.TmdbId }
+            if ($entry.TmdbId) { $entry.Facts = ConvertTo-PlaylistShowFacts (Get-PlaylistMetadata "tv/$($entry.TmdbId)?append_to_response=external_ids,videos") }
+            $worked++
+        }
+        catch { $failed++; if (-not $worked -or $inPool[$id]) { continue } }
+        if ($inPool[$id]) { $pool = @($pool | ForEach-Object { if ($_.Id -eq $id) { $entry } else { $_ } }) } else { $pool += $entry }
+    }
+
+    $state = [ordered]@{ Applied = $applied; Choices = @($choices.Values | Sort-Object Id); Pool = $pool }
+    if ((ConvertTo-Json -InputObject $state -Depth 30).Trim() -cne $before.Trim()) { Write-PlaylistJson -Path $StatePath -Value $state }
+
+    $ownedIds = @($Shows | ForEach-Object Ids)
+    $items = @(foreach ($entry in $pool) {
+        $show = $listed[[string]$entry.Id]
+        $item = if ($entry.Facts) { $entry.Facts.PSObject.Copy() } else { [pscustomobject]@{ Title = [string]$show.title; ImdbId = ''; LastAir = '' } }
+        if (-not $item.ImdbId) { $item.ImdbId = [string]$show.imdbId }
+        $extra = @{ Id = [string]$entry.Id; TmdbId = [string]$entry.TmdbId; Guess = [bool]$entry.Guess; Year = [int]$show.year; Path = [string]$show.path; ReleaseDate = $item.LastAir; InPlex = [bool]($entry.TmdbId -and "tmdb://$($entry.TmdbId)" -in $ownedIds) }
+        foreach ($name in $extra.Keys) { $item | Add-Member -NotePropertyName $name -NotePropertyValue $extra[$name] -Force }
+        $item
+    })
+    $kept = @($choices.Values | Where-Object Choice -eq 'keep' | Sort-Object Title)
+    $removed = @($choices.Values | Where-Object Choice -eq 'remove' | Sort-Object Title)
+    # Written by justwatch_sync.py, once it is set up.
+    $sync = $null; $syncPath = Join-Path (Split-Path -Parent $ListPath) 'justwatch-sync.json'
+    if (Test-Path -LiteralPath $syncPath) { try { $sync = [IO.File]::ReadAllText($syncPath) | ConvertFrom-Json } catch { } }
+    return [pscustomobject]@{
+        Sync = $sync; Applied = $applied; Total = $listed.Count; Left = $listed.Count - @($listed.Keys | Where-Object { & $decided $_ }).Count
+        Items = $items; Kept = $kept; Removed = $removed; Failed = $failed
+        Next = @($kept | Where-Object Next | ForEach-Object { [pscustomobject]@{ Text = "$($_.Title) $(if ($_.Year) { $_.Year })".Trim(); TmdbId = $_.TmdbId; Added = ([string]$_.At).Substring(0, 10) } })
+    }
+}
+
+function Get-PlaylistReviewSection {
+    # The helpers are the page's own script blocks. playlist-review.js shows one card at a time.
+    param($Review, [string[]]$ConsideredIds = @(), [scriptblock]$Encode, [scriptblock]$Poster, [scriptblock]$Scores)
+    $dot = ' ' + [char]0xB7 + ' '
+    $brief = { param($Choices) @($Choices | ForEach-Object { [ordered]@{ id = $_.Id; title = $_.Title; year = $_.Year; next = [bool]$_.Next } }) }
+    $data = [ordered]@{ applied = $Review.Applied; left = $Review.Left; kept = @(& $brief $Review.Kept); removed = @(& $brief $Review.Removed)
+        script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'justwatch-export.js'), [Text.Encoding]::UTF8) }
+    $json = (ConvertTo-Json -InputObject $data -Depth 5 -Compress).Replace('<', '\u003c')
+    $html = @('<section id="review" hidden><div class="head"><p id="review-count" role="status"></p><progress id="review-day" max="15" value="0" aria-label="Reviewed today"></progress></div>')
+    $html += '<ul class="review">'
+    foreach ($item in $Review.Items) {
+        $facts = ''; $length = ''; $state = ''
+        if (Get-PlaylistProp $item 'Phase' '') {
+            $years = $item.FirstYear
+            if ($item.Phase -in 'finished', 'canceled' -and $item.LastAir -and $item.LastAir.Substring(0, 4) -ne $years) { $years += [char]0x2013 + $item.LastAir.Substring(0, 4) }
+            $facts = @(@($years, $item.Genres, $item.Network) | Where-Object { $_ }) -join $dot
+            $hours = if ($item.Minutes -and $item.Episodes) { [math]::Max(1, [math]::Round($item.Minutes * $item.Episodes / 60)) } else { 0 }
+            $length = @($(if ($item.Seasons) { "$($item.Seasons) season$(if ($item.Seasons -ne 1) { 's' })"; "$($item.Episodes) episode$(if ($item.Episodes -ne 1) { 's' })" }; if ($hours) { "about $hours h" }) | Where-Object { $_ }) -join $dot
+            $state = "<span class=`"phase`" data-phase=`"$($item.Phase)`">$(& $Encode $(if ($item.Phase -eq 'open') { 'Not ended, no new season yet' } else { $item.Say }))</span>"
+        }
+        elseif ($item.Year) { $facts = [string]$item.Year }
+        $image = [string](Get-PlaylistProp $item 'Poster' '')
+        $glow = if ($image -match '^/[\w.-]+$') { " style=`"--poster:url('https://image.tmdb.org/t/p/w92$image')`"" } else { '' }
+        $html += "<li class=`"cand`" data-review=`"$(& $Encode $item.Id)`" tabindex=`"-1`" hidden$glow><div class=`"thumb`">$(& $Poster $image $item.Title 'w342')</div><div class=`"what`"><h3 class=`"title`">$(& $Encode $item.Title)</h3>"
+        if (Get-PlaylistProp $item 'Original' '') { $html += "<span class=`"original`" dir=`"auto`">$(& $Encode $item.Original)</span>" }
+        $html += "<p class=`"facts`">$(& $Encode $facts)</p><p class=`"facts`">$(& $Encode $length)</p><div class=`"line`">$(& $Scores (Get-PlaylistProp $item 'Rating') $item.Title)$state</div>"
+        if ($item.InPlex) { $html += '<p class="known">Already in your Plex library</p>' }
+        elseif ($item.TmdbId -and $item.TmdbId -in $ConsideredIds) { $html += '<p class="known">Already in Shows to consider</p>' }
+        if ($item.Guess) { $html += '<p class="facts">JustWatch gives no exact match, so these details were found by title.</p>' }
+        $plot = [string](Get-PlaylistProp $item 'Overview' '')
+        $html += "<p class=`"plot`" title=`"$(& $Encode $plot)`">$(& $Encode $(if ($plot) { $plot } else { 'No description available.' }))</p>"
+        $links = ''
+        if (Get-PlaylistProp $item 'Trailer' '') { $links += "<a href=`"https://www.youtube.com/watch?v=$(& $Encode $item.Trailer)`" target=`"_blank`" rel=`"noopener noreferrer`" class=`"go`">Trailer</a>" }
+        if ($item.Path -match '^/[\w/%.-]+$') { $links += "<a href=`"https://www.justwatch.com$($item.Path)`" target=`"_blank`" rel=`"noopener noreferrer`" class=`"go`">JustWatch</a>" }
+        $html += "<div class=`"acts choose`"></div><div class=`"acts links`">$links</div></div></li>"
+    }
+    $html += '</ul><div id="review-done" tabindex="-1" hidden><strong></strong><p></p><button type="button">Continue reviewing</button></div>'
+    $html += '<p class="review-keys"><button type="button" class="drop" id="review-undo" hidden>Undo</button><span class="date">Keys: K keep, C consider next, R remove, N not sure, U undo</span></p>'
+    $html += '<div class="review-lists"><details id="review-kept"><summary><strong>Kept</strong><span class="date"></span></summary><ul class="rows"></ul></details>'
+    $error = [string](Get-PlaylistProp $Review.Sync 'Error' '')
+    $about = if ($Review.Sync -and -not $error) {
+        $last = ([string](Get-PlaylistProp $Review.Sync 'LastSuccess' '')) -replace 'T(\d\d:\d\d).*', ' $1'
+        'They are removed from JustWatch by themselves, on the second hourly run after your answer. Until then you can change your mind here. ' + $(if ($last) { "Last synced: $last." } else { 'The first sync has not run yet.' })
+    }
+    else {
+        $(if ($error) { "Automatic removal is failing: $error. Meanwhile, by hand: " } else { 'These are still on JustWatch. ' }) + 'Copy the cleanup, open your signed-in JustWatch list, press F12, paste it in the Console and press Enter. It asks how many to remove, then saves a fresh list that the next hourly run reads.'
+    }
+    $manual = if ($Review.Sync -and -not $error) { ' hidden' } else { '' }
+    $html += "<details id=`"review-removed`"><summary><strong>Waiting to leave JustWatch</strong><span class=`"date`"></span></summary><p class=`"facts`">$(& $Encode $about)</p><p$manual>" + '<button type="button" class="drop" id="review-copy">Copy JustWatch cleanup</button> <span class="date" role="status"></span></p><ul class="rows"></ul></details></div>'
+    return ($html -join "`n") + "<script type=`"application/json`" id=`"review-data`">$json</script></section>"
+}
+
+$script:PlaylistReviewStyle = @'
+
+#review-day { width: 200px; height: 12px; margin-left: auto; accent-color: var(--fill); }
+.review { max-width: 900px; margin: 0 auto; }
+.review .cand { min-height: 420px; }
+.review .cand:focus, #review-done:focus { outline: none; }
+.review .plot { -webkit-line-clamp: 5; }
+.known { margin-top: 12px !important; color: #ffcf66; font-weight: 600; }
+.review .choose button { margin-left: 0; padding: 8px 20px; border-color: var(--line); border-radius: 20px; background: rgb(255 255 255 / .14); color: var(--text); font-weight: 600; }
+.review .choose button:hover { background: rgb(255 255 255 / .26); }
+.review .choose button[data-choice=keep] { background: #ffcf66; color: #1a1300; }
+.review .choose button[data-choice=keep]:hover { background: #ffdf99; }
+.review .choose button[data-choice=remove]:hover { background: #b3362f; }
+.review .links { margin-top: 0; padding-top: 12px; }
+.review .links .go { background: none; padding: 0 12px 0 0; font-weight: 400; text-decoration: underline; }
+#review-done { max-width: 900px; margin: 0 auto; padding: 40px 24px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; text-align: center; }
+#review-done strong { font: 600 25px/1.2 Bahnschrift, "Segoe UI", system-ui, sans-serif; }
+#review-done p { margin: 8px 0 16px; color: var(--muted); }
+#review-done button { min-height: 52px; padding: 10px 32px; border: 0; border-radius: 26px; background: var(--fill); color: var(--on); font: inherit; font-size: 18px; font-weight: 600; cursor: pointer; }
+.review-keys { display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 900px; min-height: 36px; margin: 12px auto 24px; }
+.review-keys .date { margin-left: auto; }
+#review .rows { max-height: 480px; overflow-y: auto; }
+#review .rows li { grid-template-columns: minmax(0, 1fr) auto; }
+#review .rows .acts { margin: 0; padding: 0; justify-content: flex-end; }
+/* Wide screen: a large card, with both lists beside it instead of below. */
+@media (min-width: 1700px) {
+  #review:not([hidden]) { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: auto auto auto 1fr; column-gap: 48px; }
+  #review > .head { grid-column: 1 / -1; }
+  #review-day { width: 480px; height: 16px; }
+  .review, #review-done, .review-keys { grid-column: 1; width: 100%; max-width: none; margin-left: 0; margin-right: 0; }
+  .review .cand { grid-template-columns: 400px minmax(0, 1fr); gap: 48px; min-height: 672px; padding: 36px; }
+  .review .cand h3 { font-size: 40px; }
+  .review .facts, .review .phase { font-size: 18px; }
+  .review .scores { font-size: 22px; }
+  .review .scores img { width: 24px; height: 24px; }
+  .review .scores i { font-size: 14px; }
+  .review .cand .plot { margin-top: 24px; font-size: 20px; -webkit-line-clamp: 8; }
+  .review .choose button { min-height: 52px; padding: 10px 32px; border-radius: 26px; font-size: 18px; }
+  .review .links .go { font-size: 16px; }
+  #review-done { display: grid; align-content: center; justify-items: center; min-height: 672px; }
+  .review-lists { grid-column: 2; grid-row: 2 / span 3; }
+  .review-lists details:first-child { border-top: 0; }
+  .review-lists details:first-child summary { padding-top: 0; }
+  #review .rows { max-height: 300px; scrollbar-width: thin; }
+}
+@media (max-width: 620px) { .review .cand { grid-template-columns: 96px minmax(0, 1fr); gap: 16px; padding: 16px; } .review-keys .date { display: none; } }
+'@

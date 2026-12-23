@@ -1,4 +1,4 @@
-﻿# Managed playlist maintenance. Preview by default; -Apply edits only the named
+# Managed playlist maintenance. Preview by default; -Apply edits only the named
 # copy. Watched-head file retirement is opt-in via playlist.config.json.
 [CmdletBinding()]
 param(
@@ -633,7 +633,7 @@ try {
         $downloadSetting = [string](Get-PlaylistProp $script:PlaylistCfg 'downloadListPath' 'LIBRARY-MISSING.html')
         $downloadPath = if ([IO.Path]::IsPathRooted($downloadSetting)) { $downloadSetting } else { Join-Path $PSScriptRoot $downloadSetting }
         # The movie list is a convenience: a failure here must not stop the playlist run.
-        $wantedMovies = $null; $movieRound = $null; $driveSpace = @()
+        $wantedMovies = $null; $movieRound = $null; $driveSpace = @(); $watchedMovieIds = @()
         try { $driveSpace = @(Get-PlaylistDriveSpace (Join-Path $PSScriptRoot 'config.json')) } catch { }
         try {
             $watchedMovieIds = @($watchedSources | Where-Object { (Get-PlaylistProp $_ 'Type' '') -eq 'movie' } | ForEach-Object Ids | Where-Object { $_ -like 'tmdb://*' } | Select-Object -Unique)
@@ -649,10 +649,23 @@ try {
             if ($ratingFailure) { Write-Warning $ratingFailure }
         }
         catch { Write-Warning "IMDb and Rotten Tomatoes scores were not updated: $($_.Exception.Message)" }
+        # The daily review of the JustWatch list; its picks join the shows to consider below.
+        $review = $null
+        try { foreach ($line in @(& (Join-Path $PSScriptRoot 'justwatch-import.ps1') -DataDirectory $script:PlaylistData -IfNewer)) { Write-Host $line } }
+        catch { Write-Warning "The new JustWatch list was not read: $($_.Exception.Message)" }
+        try {
+            $review = Get-PlaylistReview -ListPath (Join-Path $script:PlaylistData 'justwatch.json') -StatePath (Join-Path $script:PlaylistData 'review.json') -ChangesPath (Join-Path $script:PlaylistData 'page-changes.json') -Shows $shows
+            if ($review) {
+                if ($review.Failed) { Write-Warning "TMDb could not be reached for $($review.Failed) show(s) of the daily review; retrying next run." }
+                $reviewFailure = Add-PlaylistRatings -Shows $review.Items -CachePath (Join-Path $script:PlaylistData 'ratings.json') -ApiKey ([string](Get-PlaylistProp $script:PlaylistCfg 'omdbApiKey' ''))
+                if ($reviewFailure) { Write-Warning $reviewFailure }
+            }
+        }
+        catch { Write-Warning "The daily review was not fully updated: $($_.Exception.Message)" }
         # Shows the user is only considering: facts, scores and headlines to help choose.
         $wantedShows = $null
         try {
-            $wantedShows = Get-PlaylistWantedShows -ListPath (Join-Path $script:PlaylistData 'series.txt') -StatePath (Join-Path $script:PlaylistData 'series-tmdb.json') -Shows $shows
+            $wantedShows = Get-PlaylistWantedShows -ListPath (Join-Path $script:PlaylistData 'series.txt') -StatePath (Join-Path $script:PlaylistData 'series-tmdb.json') -Shows $shows -Picks @(if ($review) { $review.Next }) -AddedPath (Join-Path $script:PlaylistData 'series-added.json')
             if ($wantedShows.Failed) { Write-Warning "TMDb could not be reached for $($wantedShows.Failed) show(s) to consider; retrying next run." }
             $showFailure = Add-PlaylistRatings -Shows $wantedShows.Items -CachePath (Join-Path $script:PlaylistData 'ratings.json') -ApiKey ([string](Get-PlaylistProp $script:PlaylistCfg 'omdbApiKey' ''))
             if ($showFailure) { Write-Warning $showFailure }
@@ -662,6 +675,20 @@ try {
             if ($newsFailure) { Write-Warning $newsFailure }
         }
         catch { Write-Warning "Shows to consider were not fully updated: $($_.Exception.Message)" }
+        # Star Wars in story order: where the user is, what is next and what is coming.
+        $starWars = $null
+        try {
+            $starWars = Get-PlaylistStarWars -OrderPath (Join-Path $PSScriptRoot 'star-wars-order.json') -StatePath (Join-Path $script:PlaylistData 'star-wars.json') -TimelinePath (Join-Path $script:PlaylistData 'star-wars-timeline.json') `
+                -ViewsPath (Join-Path $script:PlaylistData 'star-wars-watched.json') -ChangesPath (Join-Path $script:PlaylistData 'page-changes.json') -Library $library -Shows $shows -WatchedIds $watchedMovieIds
+            if ($starWars) {
+                foreach ($warning in $starWars.Warnings) { Write-Warning $warning }
+                $cachePath = Join-Path $script:PlaylistData 'ratings.json'; $omdbKey = [string](Get-PlaylistProp $script:PlaylistCfg 'omdbApiKey' '')
+                $open = @($starWars.Items | Where-Object { $_.Released -and -not $_.Done })
+                $sagaFailure = Add-PlaylistRatings -Movies @($open | Where-Object Type -eq 'movie') -Shows @($open | Where-Object Type -eq 'tv') -CachePath $cachePath -ApiKey $omdbKey
+                if ($sagaFailure) { Write-Warning $sagaFailure }
+            }
+        }
+        catch { Write-Warning "The Star Wars section was not fully updated: $($_.Exception.Message)" }
         # Say so on the page when the Keep sync stops working, or it would go unnoticed.
         $movieNote = ''; $syncedChange = ''
         try {
@@ -681,7 +708,8 @@ try {
         if (-not (Test-Path -LiteralPath $changesPath)) { [IO.File]::WriteAllText($changesPath, "{`"app`": `"plex-balancer`", `"changes`": []}`n") }
         Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems `
             -SearchUrl ([string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' '')) -Movies $wantedMovies -MovieNote $movieNote -Round $movieRound -Drives $driveSpace `
-            -MovieStartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)) -SyncedChange $syncedChange -Shows $wantedShows
+            -MovieStartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)) -SyncedChange $syncedChange -Shows $wantedShows -Review $review -StarWars $starWars `
+            -Cycle ([pscustomobject]@{ Number = $newRounds.NextCycleNumber; Filled = @($newRounds.CycleConsumed).Count; Size = [int]$script:PlaylistCfg.rotationSize; Needed = [int](Get-PlaylistProp $newRounds 'NeededShows' 0) })
     }
 
     if ($RecoverOnly -and -not $state) { throw 'Recovery requires an initialized intended queue. Run a preview/initial apply first.' }

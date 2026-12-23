@@ -395,7 +395,10 @@ Set `downloadSearchUrl` in the private config to turn each entry into a search l
 `{query}` becomes the show and episode, such as `timberlake s01e04`. Leave it empty for
 plain text. The page is made to be opened in a browser and reloads itself every five minutes.
 
-The page also has a **Movies** section, built from `playlist-data/filmes.txt`: one movie per
+The page is titled "What to watch next". Under storage and that title come the daily shows review,
+movies, shows (episodes to download, the cycle, shows to consider) and Star Wars, in that order.
+
+The **Movies** section is built from `playlist-data/filmes.txt`: one movie per
 line, ideally with its year (`The Return 2024`); `Name / Other name 2003` tries both names.
 Movies stay in the file's order, which is the download priority; never sort them.
 That private file mirrors the unticked entries of the Google Keep note "Filmes". `watch.ps1`
@@ -425,15 +428,62 @@ metadata service through the server's own Plex token. The site's icons are kept 
 Each score opens its page on that site; without an exact Rotten Tomatoes address, a search.
 
 **Shows to consider** comes from the Keep note "Séries": candidates, not a download list, so the
-order means nothing and the note is only read, never ticked or edited. `playlist-series.ps1`
+order means nothing. **Remove** on a card deletes the show from the note on the next hourly sync.
+A show that is in Plex is deleted from the note on the next daily sync, unless its match was only
+a guess (a shared or partial name). Nothing else in the note is ever changed. `playlist-series.ps1`
 gathers for each show whether it is finished, canceled or has a new season (TMDb), its scores,
 hours to watch, trailer, and recent headlines (Google News, a few shows per run, about once a day
 each). A change such as a new season date or a cancellation is listed on top for 45 days. Shows
 already in Plex are only named. When several shows share a name, add the year in the note.
 The next episode to watch comes from the user's Plex account, which remembers watched episodes
 of shows no longer on the server. That record can have gaps, so it is the episode after the
-furthest watched one. The files are `series.txt`, `series-tmdb.json`, `series-news.json` and
+furthest watched one. Search looks for that episode, or its whole season when it opens one that is
+fully out. The files are `series.txt`, `series-tmdb.json`, `series-news.json` and
 `series-watched.json` in `playlist-data/`.
+
+**Add shows to continue the cycle** appears above them while the current cycle is short. It names
+exactly as many shows as there are places only a new show can fill: vacant ones, and shows that ran
+out with no standby. A show waiting for a missing episode is not counted. The picks come from the
+shows to consider that have an unwatched episode out. They are ranked by average score (IMDb and
+both Rotten Tomatoes scores), plus up to 10 points for how recently they were added to the list;
+shows without scores come last. Each pick is a different type of show (animation, comedy, crime and
+so on); a type repeats only when the list has no other left. `keep_sync.py` copies the dates from the Keep note to
+`series-added.json`; without them the scores alone decide.
+
+**Daily review** goes through the shows of the JustWatch list "haven't started" (890 at first), one
+random show at a time and 15 a day, to keep or remove each; **Continue reviewing** goes on with 15
+more. "Not sure" brings a show back after
+all others; "Consider next" keeps it and adds it to the shows to consider, without changing the
+Keep note. Answers travel in `page-changes.json` and are kept for good in `review.json`. Each run
+prepares up to 30 more shows, 90 at most, so TMDb and OMDb are asked about few shows at a time.
+
+JustWatch has no public access to lists, so the user pastes `justwatch-export.js` in the browser
+console of the signed-in list (`justwatch.com/br/lists/tv-show-tracking`). It saves
+`justwatch-list.json` in Downloads, which the next hourly run imports (`justwatch-import.ps1`).
+
+After `justwatch-sync.ps1 -Setup` once, none of that is needed: `justwatch_sync.py` runs before the
+manager, removes the marked shows from JustWatch on the second hourly run after the answer, and
+copies the list, at least once a day. The first time it removes a single show and goes on only
+after the list confirms it. The sign-in stays in Windows Credential Manager as
+`plex-balancer-justwatch`; `justwatch-sync.json` notes the last sync and any error.
+
+Without that setup, or while it fails, **Copy JustWatch cleanup** on the page copies the same script with the shows marked for removal:
+it asks how many to remove, stops at the first unexpected answer, and saves a fresh list. A
+removal stays under "Waiting to leave JustWatch" until a new list confirms it.
+
+**Star Wars, in story order** shows where the user is, what is next, what is coming, and every
+canon movie and series by era. It needs no Keep note. `star-wars-order.json` holds the starting
+order; edit it to change that. Each hourly run (`playlist-starwars.ps1`):
+
+- reads watched movies and episodes from Plex and the Plex account. **Mark watched** covers what
+  was seen elsewhere; a mark on a show counts for what was out that day, so a new season opens
+  the show again. Marks travel in `page-changes.json`.
+- looks on TMDb for new Lucasfilm titles and places each by its year in Wookieepedia's timeline
+  of canon media (read every three days). LEGO, Visions and documentaries are left out. A Star
+  Wars title with no known year waits under "Coming to the saga".
+
+Marks and titles found later are kept in `playlist-data/star-wars.json`; the other two
+`star-wars-*.json` files there are rebuilt when missing.
 
 The page groups movies into **rounds of five**, matching how they are downloaded to control
 storage. Any wanted movie that reaches Plex fills a slot, and after five the next round starts

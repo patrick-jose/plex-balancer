@@ -1,6 +1,8 @@
 # Shared playlist engine. Dot-source this file; it has no startup side effects.
 # Personal state and credentials are never stored alongside publishable code.
 . (Join-Path $PSScriptRoot 'playlist-series.ps1')
+. (Join-Path $PSScriptRoot 'playlist-review.ps1')
+. (Join-Path $PSScriptRoot 'playlist-starwars.ps1')
 function Get-PlaylistProp {
     param($Object, [string]$Name, $Default = $null)
     if ($null -eq $Object) { return $Default }
@@ -287,7 +289,8 @@ function Get-PlaylistSearchUrl {
     if (-not $Template -or -not $Template.Contains('{query}')) { return '' }
     $query = ConvertTo-PlaylistPlainText $Show
     # Movies pass only their title and year.
-    if ($Season -or $Episode) { $query += ' s{0:00}e{1:00}' -f $Season, $Episode }
+    if ($Episode) { $query += ' s{0:00}e{1:00}' -f $Season, $Episode }
+    elseif ($Season) { $query += ' s{0:00}' -f $Season }
     return $Template.Replace('{query}', [uri]::EscapeDataString($query))
 }
 
@@ -548,7 +551,7 @@ function Get-PlaylistDriveSpace {
 }
 
 function Write-PlaylistDownloadList {
-    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '', $Shows = $null)
+    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '', $Shows = $null, $Review = $null, $StarWars = $null, $Cycle = $null)
     $items = @($DownloadItems | Sort-Object Show, Season, Episode)
     # Never sort these: the order of the user's note is their download priority.
     $movieItems = @(if ($Movies) { $Movies.Missing })
@@ -598,18 +601,28 @@ function Write-PlaylistDownloadList {
         return ($facts -join ' &middot; ').Replace('&middot;', [string][char]0xB7)
     }
     $summary = @(); $body = @(); $signal = ''
+    # Every area of the page is a block with its own color, symbol and name. Areas are divs: sections are the parts inside.
+    $areaIcons = @{
+        storage = '<path d="M4 6h16v5H4zM4 13h16v5H4zM7 8.5h.01M7 15.5h.01"/>'; review = '<path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M9 15l2 2 4-4"/>'
+        movies = '<path d="M4 5h16v14H4zM8 5v14M16 5v14M4 12h4M16 12h4"/>'; series = '<path d="M3 8h18v12H3zM8 3l4 5 4-5"/>'
+        starwars = '<path d="M12 3l2.6 5.8 6.4.7-4.8 4.2 1.4 6.3L12 16.8 6.4 20l1.4-6.3L3 9.5l6.4-.7z"/>'
+    }
+    $icon = { param($Area) "<svg viewBox=`"0 0 24 24`" aria-hidden=`"true`">$($areaIcons[$Area])</svg>" }
+    $openArea = { param($Area, $Name, $Id = "area-$Area") "<div class=`"area`" id=`"$Id`" data-area=`"$Area`" role=`"region`" aria-label=`"$Name`"><div class=`"area-name`">$(& $icon $Area)<h2>$Name</h2></div>" }
 
-    # On a wide screen what to download now stands beside the coming rounds.
-    if ($movieItems.Count) { $body += '<div class="board"><div class="now">' }
-    # Episodes come first: they can be downloaded at any time, light or no light.
+    $candidates = @(if ($Shows) { $Shows.Items })
+    if ($Review) { $body += (& $openArea 'review' 'Daily shows review') + (Get-PlaylistReviewSection -Review $Review -ConsideredIds @($candidates | ForEach-Object Id) -Encode $encode -Poster $poster -Scores $scores) + '</div>' }
+
+    # Shown first in the Shows area: they can be downloaded at any time, light or no light.
+    $episodes = @()
     if ($items.Count) {
         $groups = @($items | Group-Object Show)
         $episodeWord = if ($items.Count -eq 1) { 'episode' } else { 'episodes' }
         $showWord = if ($groups.Count -eq 1) { 'show' } else { 'shows' }
         $summary = @("$($items.Count) $episodeWord across $($groups.Count) $showWord") + $summary
-        $body += '<div class="head"><h2>Episodes</h2></div><div class="shows">'
+        $episodes += '<section id="episodes"><div class="head"><h2>Episodes to download</h2></div><div class="shows">'
         foreach ($group in $groups) {
-            $body += "<section class=`"show`"><div class=`"thumb`">$(& $poster (Get-PlaylistProp $group.Group[0] 'Poster' '') $group.Name 'w185')</div><div><h2>$(& $encode $group.Name)</h2>$(& $scores (Get-PlaylistProp $group.Group[0] 'ShowRating') $group.Name)<ul>"
+            $episodes += "<section class=`"show`"><div class=`"thumb`">$(& $poster (Get-PlaylistProp $group.Group[0] 'Poster' '') $group.Name 'w185')</div><div><h2>$(& $encode $group.Name)</h2>$(& $scores (Get-PlaylistProp $group.Group[0] 'ShowRating') $group.Name)<ul>"
             foreach ($item in $group.Group) {
                 $episode = 'S{0:00}E{1:00}' -f [int]$item.Season, [int]$item.Episode
                 $airDate = if ($item.AirDate) { "<span class=`"date`">aired $(& $encode $item.AirDate)</span>" } else { '' }
@@ -618,12 +631,16 @@ function Write-PlaylistDownloadList {
                 if ($url -match '^https?://') {
                     $row += & $searchLink $url "$($item.Show) $episode" 'go'
                 }
-                $body += "<li><div>$row</div></li>"
+                $episodes += "<li><div>$row</div></li>"
             }
-            $body += '</ul></div></section>'
+            $episodes += '</ul></div></section>'
         }
-        $body += '</div>'
+        $episodes += '</div></section>'
     }
+
+    if ($Movies) { $body += & $openArea 'movies' 'Movies' }
+    # On a wide screen what to download now stands beside the coming rounds.
+    if ($movieItems.Count) { $body += '<div class="board"><div class="now">' }
 
     if ($movieItems.Count) {
         $size = if ($Round) { [int]$Round.Size } else { 5 }
@@ -632,7 +649,7 @@ function Write-PlaylistDownloadList {
         $open = [math]::Max(1, $size - $landed.Count)
         # An unreleased movie cannot be downloaded, so it waits outside the current round.
         $now = @($movieItems | Where-Object { Get-PlaylistProp $_ 'Released' $true } | Select-Object -First $open)
-        $body += "<section class=`"round`" aria-labelledby=`"round`"><div class=`"head`"><h2 id=`"round`">Movies, round $number</h2><p>$($landed.Count) of $size in Plex</p>"
+        $body += "<section class=`"round`" aria-labelledby=`"round`"><div class=`"head`"><h2 id=`"round`">Round $number</h2><p>$($landed.Count) of $size in Plex</p>"
         $body += "<div class=`"meter`" aria-hidden=`"true`">$(-join @(1..$size | ForEach-Object { if ($_ -le $landed.Count) { '<i class="on"></i>' } else { '<i></i>' } }))</div></div>"
         # The user starts a round of movies only with enough space free across all drives
         # together. Episodes have no such rule. A started round is never told to wait.
@@ -687,14 +704,27 @@ function Write-PlaylistDownloadList {
         }
         $body += '</div>'
     }
-    $candidates = @(if ($Shows) { $Shows.Items })
+    if ($Movies) { $body += '</div>' }
+    $needsShows = $Cycle -and $Cycle.Needed -gt 0
+    $hasSeries = $episodes.Count -or $needsShows -or ($Shows -and ($candidates.Count -or $Shows.Unmatched.Count))
+    if ($hasSeries) { $body += @(& $openArea 'series' 'Shows') + $episodes }
+    if ($needsShows) { $body += Get-PlaylistCycleSection -Cycle $Cycle -Items $candidates -Encode $encode -Poster $poster -Scores $scores }
     if ($Shows -and ($candidates.Count -or $Shows.Unmatched.Count)) {
-        $body += Get-PlaylistShowsSection -Wanted $Shows -SearchUrl $SearchUrl -Encode $encode -Poster $poster -Scores $scores -SearchLink $searchLink
+        $body += Get-PlaylistShowsSection -Wanted $Shows -SearchUrl $SearchUrl -Encode $encode -Poster $poster -Scores $scores
     }
-    $jump = if ($candidates.Count) { "<p><a href=`"#shows`">$($candidates.Count) show$(if ($candidates.Count -ne 1) { 's' }) to consider</a></p>" } else { '' }
+    if ($hasSeries) { $body += '</div>' }
+    if ($StarWars) { $body += (& $openArea 'starwars' 'Star Wars') + (Get-PlaylistStarWarsSection -Saga $StarWars -SearchUrl $SearchUrl -Encode $encode -Poster $poster -Scores $scores) + '</div>' }
+    # In the order of the page, each in the color of its area.
+    $jumps = @(
+        if ($Review) { , @('review', '#area-review', 'Daily review') }
+        if ($Movies) { , @('movies', '#area-movies', 'Movies') }
+        if ($hasSeries) { , @('series', '#area-series', 'Shows') }
+        if ($StarWars) { , @('starwars', '#area-starwars', 'Star Wars') }
+    )
+    $jump = if ($jumps.Count) { '<nav aria-label="Areas of this page">' + (-join @($jumps | ForEach-Object { "<a href=`"$($_[1])`" data-area=`"$($_[0])`">$(& $icon $_[0])$($_[2])</a>" })) + '</nav>' } else { '' }
     $notes = @()
     if ($MovieNote) { $notes += $MovieNote }
-    if (-not $summary.Count) { $summary = @('Nothing to download'); $body += '<p class="empty">Everything released is in your library or already watched.</p>' }
+    if ($summary.Count) { $summary[0] = 'To download: ' + $summary[0] } else { $summary = @('Nothing to download'); $body += '<p class="empty">Everything released is in your library or already watched.</p>' }
 
     $space = ''
     if (@($Drives | Where-Object { $_ }).Count) {
@@ -707,7 +737,7 @@ function Write-PlaylistDownloadList {
         })) + '</ul>'
     }
     # Space decides what can be downloaded, so it comes before everything else.
-    $top = if ($signal -or $space) { "<section class=`"top`" aria-label=`"Storage`">$signal$space</section>" } else { '' }
+    $top = if ($signal -or $space) { (& $openArea 'storage' 'Storage') + "<section class=`"top`">$signal$space</section></div>" } else { '' }
     $style = @'
 :root { color-scheme: light dark; --bg: #eef1f5; --card: #fff; --line: #d3d9e2; --text: #171b22; --muted: #566072; --accent: #8a5a00; --fill: #e5a00d; --on: #1a1300; --art: #cfd6e0; }
 @media (prefers-color-scheme: dark) { :root { --bg: #11151b; --card: #1a2029; --line: #2d3643; --text: #edf0f5; --muted: #9ba6b7; --accent: #f0b435; --art: #2a3340; } }
@@ -715,20 +745,40 @@ function Write-PlaylistDownloadList {
 body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 main { max-width: 1120px; margin: 0 auto; padding: 32px 20px 48px; }
 h1, h2, summary strong { font-family: Bahnschrift, "Segoe UI", system-ui, sans-serif; font-weight: 600; line-height: 1.15; }
-h1 { margin: 0; font-size: 34px; }
+h1 { margin: 0; font-size: 40px; }
 h2 { margin: 0; font-size: 26px; }
 h3 { margin: 10px 0 0; font-size: 16px; line-height: 1.3; }
 ul, ol { list-style: none; margin: 0; padding: 0; }
-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 16px 32px; }
+header { display: grid; justify-items: center; gap: 8px; margin: 48px 0; text-align: center; }
+header a:not(nav a) { color: var(--accent); }
 header p, .head p, .date, .facts, footer { margin: 0; color: var(--muted); }
-.top { display: flex; flex-direction: column; align-items: center; gap: 20px; width: fit-content; max-width: 100%; margin: 0 auto 32px; padding: 20px 32px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.top { display: flex; flex-direction: column; align-items: center; gap: 20px; }
 .drives { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 24px; font-size: 14px; }
 .drives i { display: block; width: 104px; height: 8px; margin-top: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
 .drives u { display: block; height: 100%; border-radius: 4px; background: #0ca30c; }
 .drives .date { font-size: 12px; }
 [data-level=filling] u { background: #fab219; }
 [data-level=full] u { background: #d03b3b; }
-.head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 40px 0 16px; }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 32px 0 16px; }
+.head h2 { font-size: 21px; }
+.area { --tint: var(--muted); margin-bottom: 32px; padding: 0 24px 24px; background: color-mix(in srgb, var(--tint) 7%, var(--bg)); border: 1px solid color-mix(in srgb, var(--tint) 45%, var(--bg)); border-radius: 16px; scroll-margin-top: 16px; }
+[data-area=storage] { --tint: #1b9e8f; }
+[data-area=review] { --tint: #d6528a; }
+[data-area=movies] { --tint: #d98a00; }
+[data-area=starwars] { --tint: #8a63e6; }
+[data-area=series] { --tint: #2f80e0; }
+.area-name { display: flex; align-items: center; gap: 14px; margin: 0 -24px 24px; padding: 12px 24px; background: color-mix(in srgb, var(--tint) 24%, var(--bg)); border-radius: 15px 15px 0 0; }
+.area-name h2 { font-size: 30px; }
+/* The review needs its script; without it there is nothing to show. */
+.area:has(> #review[hidden]) { display: none; }
+.area svg, nav svg { flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.area-name + section > .head, .area-name + .board .round > .head, .area-name + .board #later > .head { margin-top: 0; }
+nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 12px; }
+nav a { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; background: color-mix(in srgb, var(--tint) 24%, var(--bg)); border: 1px solid color-mix(in srgb, var(--tint) 45%, var(--bg)); border-radius: 24px; color: var(--text); text-decoration: none; }
+nav a:hover { border-color: var(--tint); }
+nav svg { width: 18px; height: 18px; }
+#shows, #cycle { scroll-margin-top: 16px; }
+.to-show { display: inline-block; margin-top: 8px; color: var(--accent); }
 .meter { display: flex; gap: 4px; margin-left: auto; }
 .meter i { width: 36px; height: 8px; border-radius: 4px; background: var(--line); }
 .meter .on { background: var(--fill); }
@@ -761,7 +811,7 @@ header p, .head p, .date, .facts, footer { margin: 0; color: var(--muted); }
 .show .go { margin-left: auto; color: var(--accent); text-decoration: underline; }
 #unsaved { position: fixed; z-index: 1; left: 50%; bottom: 16px; width: min(1080px, 100% - 40px); margin: 0; transform: translateX(-50%); background: var(--card); display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border: 1px solid var(--fill); border-radius: 8px; overflow-wrap: anywhere; }
 #unsaved .drop { flex: none; }
-#adder { display: flex; gap: 8px; margin-left: auto; }
+#adder { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 #find { margin-left: auto; }
 #find, #add { width: 240px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; }
 details { border-top: 1px solid var(--line); }
@@ -778,7 +828,7 @@ details[open] .names { visibility: hidden; }
 .what > span { display: block; }
 .original { display: block; font-size: 14px; }
 .scores { display: inline-flex; gap: 12px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.card .scores { margin-top: 6px; }
+.card .scores { flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
 .scores i { margin-right: 5px; padding: 1px 5px; border-radius: 3px; font-size: 11px; font-style: normal; font-weight: 700; }
 .imdb { background: #f5c518; color: #000; }
 .scores a, .scores span { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
@@ -786,7 +836,7 @@ details[open] .names { visibility: hidden; }
 .scores img { width: 18px; height: 18px; margin-right: 4px; }
 .what .title { font-weight: 600; }
 .rows .go { color: var(--accent); border: 1px solid var(--line); }
-header a, .changes a { color: var(--accent); }
+.changes a { color: var(--accent); }
 .changes { margin-bottom: 16px; padding: 12px 16px; background: var(--card); border: 1px solid var(--fill); border-radius: 8px; }
 .changes h3 { margin: 0 0 4px; }
 .changes .date, .news .date { margin-left: 8px; font-size: 13px; }
@@ -794,27 +844,44 @@ header a, .changes a { color: var(--accent); }
 .tools div { display: flex; flex-wrap: wrap; gap: 8px; }
 .tools [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: var(--on); font-weight: 600; }
 .tools select { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; font-size: 14px; }
-.cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr)); gap: 16px; }
-.cand { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 16px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; scroll-margin-top: 16px; }
-.cand:target { border-color: var(--fill); }
-.cand .thumb { height: 168px; border-radius: 6px; overflow: hidden; background: var(--art); }
-.cand .what { display: flex; flex-direction: column; gap: 4px; }
-.cand .scores { display: flex; }
-.cand h3 { margin: 0; font-size: 19px; }
+.cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: 24px; }
+/* Dark in both themes: the text lies on the show's own poster, out of focus. */
+.cand { --text: #fff; --muted: #ccd3de; --line: rgb(255 255 255 / .18); position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 28px; padding: 24px; background: #1c222b; color: var(--text); border-radius: 16px; scroll-margin-top: 16px; }
+.cand::before { content: ""; position: absolute; z-index: -2; inset: -48px; background: var(--poster) center / cover; filter: blur(30px) saturate(1.5); }
+.cand::after { content: ""; position: absolute; z-index: -1; inset: 0; background: linear-gradient(100deg, rgb(10 13 18 / .5), rgb(10 13 18 / .78) 40%); }
+.cand:target { outline: 3px solid var(--fill); }
+.cand .thumb { aspect-ratio: 2 / 3; align-self: start; border-radius: 10px; overflow: hidden; background: rgb(255 255 255 / .1); box-shadow: 0 12px 32px rgb(0 0 0 / .5); }
+.cand .what { display: flex; flex-direction: column; }
+.cand h3 { margin: 0 0 4px; font: 600 25px/1.2 Bahnschrift, "Segoe UI", system-ui, sans-serif; text-wrap: balance; }
 .cand p { margin: 0; }
-.cand .go { background: none; border: 1px solid var(--line); color: var(--accent); font-weight: 400; }
-.cand .go:hover { border-color: var(--fill); }
-.next { padding: 8px 12px; border-left: 4px solid var(--fill); background: var(--bg); }
-.next span { display: block; }
-.phase { font-weight: 600; }
-.phase::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--muted); }
-.phase[data-phase=finished]::before { background: #0ca30c; }
-.phase[data-phase=coming]::before, .phase[data-phase=airing]::before, .phase[data-phase=soon]::before { background: #3987e5; }
-.phase[data-phase=canceled]::before { background: #d03b3b; border-radius: 2px; }
-.plot { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-size: 14px; }
-.news { font-size: 14px; }
-.news li { padding: 4px 0; border-top: 1px solid var(--line); }
-.headline { color: inherit; } .news .date { display: inline-block; }
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-top: 14px; }
+.cand .scores { font-size: 16px; }
+.phase { padding: 3px 12px; border-radius: 20px; background: rgb(0 0 0 / .4); font-size: 14px; }
+.phase::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: var(--muted); }
+.phase[data-phase=finished]::before { background: #3ddc7a; }
+.phase[data-phase=coming]::before, .phase[data-phase=airing]::before, .phase[data-phase=soon]::before { background: #6cb0ff; }
+.phase[data-phase=canceled]::before { background: #ff6b61; border-radius: 2px; }
+.next { margin-top: 18px; }
+.next strong { margin-right: 10px; font-size: 18px; color: #ffcf66; }
+.next i { display: block; height: 4px; margin: 8px 0 6px; border-radius: 2px; background: rgb(255 255 255 / .22); overflow: hidden; }
+.next u { display: block; height: 100%; border-radius: 2px; background: #ffcf66; }
+.plot { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cand .plot, .cand .news { margin-top: 16px; font-size: 15px; }
+.news p + p, .news details p { margin-top: 8px; }
+.news details { border: 0; margin-top: 6px; }
+.news summary { display: list-item; padding: 2px 0; color: var(--muted); font-size: 14px; }
+.news summary:hover { color: var(--text); }
+.headline { color: inherit; text-decoration: none; }
+.headline:hover { text-decoration: underline; }
+.news .date { display: inline-block; margin-left: 0; }
+.cand .acts { padding-top: 20px; gap: 10px; }
+.cand .go { padding: 6px 18px; border-radius: 20px; background: rgb(255 255 255 / .14); color: var(--text); font-weight: 600; }
+.cand .go:hover { background: rgb(255 255 255 / .26); }
+.cand .drop { margin-left: auto; padding: 6px 14px; border-color: transparent; border-radius: 20px; background: none; color: var(--muted); }
+.cand .drop:hover { background: rgb(255 255 255 / .14); color: var(--text); }
+#shows-pending:not(:empty) { margin-bottom: 20px; }
+.cand .main { background: #ffcf66; color: #1a1300; }
+.cand .main:hover { background: #ffdf99; }
 .more { margin-top: 16px; }
 .soon { color: var(--muted); font-size: 14px; }
 .rows .go:hover { border-color: var(--fill); }
@@ -834,21 +901,24 @@ footer p { margin: 0 0 4px; }
   /* As tall as the left side, however many rounds there are: the list scrolls by itself. */
   #later { contain: size; display: flex; flex-direction: column; }
   .rounds { flex: 1; min-height: 0; overflow-y: auto; padding-right: 12px; scrollbar-width: thin; }
-  .top { padding: 24px 48px; }
+  .area { padding: 0 32px 32px; }
+  .area-name { margin: 0 -32px 28px; padding: 14px 32px; }
+  h1 { font-size: 48px; }
   .light strong { font-size: 26px; }
   .drives { font-size: 16px; gap: 12px 32px; }
   .drives i { width: 168px; height: 12px; border-radius: 6px; }
-  .cands { grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); gap: 20px; }
-  .cand { grid-template-columns: 144px minmax(0, 1fr); }
-  .cand .thumb { height: 216px; }
-  .cand h3 { font-size: 21px; }
-  .facts, .plot, .news, .scores { font-size: 15px; }
+  .cands { grid-template-columns: repeat(auto-fill, minmax(640px, 1fr)); gap: 28px; }
+  .cand { grid-template-columns: 216px minmax(0, 1fr); gap: 32px; padding: 28px; }
+  .cand h3 { font-size: 28px; }
+  .facts, .scores { font-size: 15px; }
+  .cand .plot { font-size: 16px; }
 }
 /* 4K without Windows scaling: everything would be tiny. */
 @media (min-width: 3000px) { main { zoom: 1.4; } }
 @media (max-width: 860px) { .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); } #find { margin-left: 0; width: 100%; } }
-'@
-    $code = @'
+@media (max-width: 620px) { main { padding: 16px 10px 32px; } .area { padding: 0 14px 16px; } .area-name { margin: 0 -14px 18px; padding: 10px 14px; } #adder { flex-wrap: wrap; margin-left: 0; } #later .rows li { display: flex; flex-wrap: wrap; } #later .thumb { width: 40px; } #later .what { flex: 1 1 calc(100% - 60px); } }
+'@ + $script:PlaylistReviewStyle + $script:PlaylistStarWarsStyle
+    $code = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'playlist-review.js'), [Text.Encoding]::UTF8) + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'playlist-starwars.js'), [Text.Encoding]::UTF8) + @'
 (() => {
   // Without a connection a poster falls back to the first letter of its title.
   for (const image of document.images) {
@@ -885,7 +955,7 @@ footer p { margin: 0 0 4px; }
     for (const chip of chips) chip.onclick = () => arrange(chip.dataset.show, order.value);
     order.onchange = () => arrange(shown(), order.value);
     // A link to a show must also work while a filter hides it.
-    for (const jump of document.querySelectorAll('.changes a')) jump.addEventListener('click', () => arrange('all', order.value));
+    for (const jump of document.querySelectorAll('.changes a, .to-show')) jump.addEventListener('click', () => arrange('all', order.value));
     let last = [];
     try { last = JSON.parse(sessionStorage.getItem('plex-balancer-shows')) || []; } catch { }
     arrange(...last);
@@ -910,14 +980,15 @@ footer p { margin: 0 0 4px; }
     };
   }
   const add = document.getElementById('add');
-  // Follow the hourly run, but never reload while a search is typed.
-  setInterval(() => { if (!(find && find.value) && !(add && add.value)) location.reload(); }, 300000);
+  // Follow the hourly run, but never reload while a search is typed or shows are reviewed.
+  setInterval(() => { if (!plexReview.busy() && !(find && find.value) && !(add && add.value)) location.reload(); }, 300000);
 
   // A page cannot write to Keep, so changes wait in playlist-data/page-changes.json until
   // keep_sync.py applies them on the next hourly run. The browser needs that file chosen once.
   if (!add) return;
   const edit = document.getElementById('edit'), told = document.getElementById('told'), pending = document.getElementById('pending');
   const films = [...document.querySelectorAll('[data-note]')].filter(f => f.dataset.note);
+  const wanted = [...document.querySelectorAll('[data-listed]')];
   const read = () => { try { return JSON.parse(localStorage.getItem('plex-balancer-changes')) || []; } catch { return []; } };
   const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text });
   const store = work => new Promise((done, failed) => {
@@ -938,7 +1009,7 @@ footer p { margin: 0 0 4px; }
     try {
       if (!file || await file.requestPermission({ mode: 'readwrite' }) !== 'granted') throw 0;
       const out = await file.createWritable();
-      await out.write(JSON.stringify({ app: 'plex-balancer', changes: read() }, null, 2) + '\n');
+      await out.write(JSON.stringify({ app: 'plex-balancer', changes: read(), shows: plexReview.read(), starwars: plexStarWars.read() }, null, 2) + '\n');
       await out.close();
       unsaved.hidden = true;
     }
@@ -1010,19 +1081,36 @@ footer p { margin: 0 0 4px; }
     if (find && find.value) find.oninput();
   };
   const show = () => {
-    const list = read(), gone = new Set(list.filter(c => c.action === 'remove').map(c => c.text));
+    const list = read(), ofShows = c => c.list === 'shows';
+    const removed = of => new Set(list.filter(c => c.action === 'remove' && of(c)).map(c => c.text));
+    const gone = removed(c => !ofShows(c)), goneShows = removed(ofShows);
     for (const film of films) film.classList.toggle('gone', gone.has(film.dataset.note));
     refill();
-    pending.replaceChildren(...list.map(c => {
+    for (const card of wanted) card.classList.toggle('gone', goneShows.has(card.dataset.listed));
+    for (const jump of document.querySelectorAll('.changes a, .to-show')) {
+      const card = document.getElementById(jump.hash.slice(1));
+      jump.closest('li').classList.toggle('gone', !!card && card.classList.contains('gone'));
+    }
+    const here = [...document.querySelectorAll('.cands .cand:not(.gone)')];
+    for (const chip of document.querySelectorAll('[data-show]')) {
+      const kind = chip.dataset.show;
+      chip.textContent = chip.textContent.replace(/\d+$/, here.filter(c => kind === 'all' || (kind === 'started' ? c.dataset.started === '1' : c.dataset.group === kind)).length);
+    }
+    const waiting = of => list.filter(of).map(c => {
       const row = make('li', '', ''), what = make('div', 'what', '');
       what.append(make('span', 'title', c.text), make('span', 'facts', (c.action === 'remove' ? 'Remove' : c.place === 'top' ? 'Add first' : 'Add last') + ', on the next hourly sync'));
       row.append(make('span', '', ''), what, button('Undo', c.text, () => change(read().filter(o => o.at !== c.at))));
       return row;
-    }));
+    });
+    pending.replaceChildren(...waiting(c => !ofShows(c)));
+    if (wanted.length) document.getElementById('shows-pending').replaceChildren(...waiting(ofShows));
   };
   const put = c => change([...read(), { at: new Date().toISOString(), ...c }]);
   for (const film of films) {
     (film.querySelector('.acts') || film).append(button('Remove', film.querySelector('.title').textContent, () => put({ action: 'remove', text: film.dataset.note })));
+  }
+  for (const card of wanted) {
+    card.querySelector('.acts').append(button('Remove', card.querySelector('.title').textContent, () => put({ action: 'remove', list: 'shows', text: card.dataset.listed })));
   }
   document.getElementById('adder').onsubmit = event => {
     event.preventDefault();
@@ -1037,13 +1125,15 @@ footer p { margin: 0 0 4px; }
   // The sync applied everything up to this moment, and this page was built after it.
   localStorage.setItem('plex-balancer-changes', JSON.stringify(read().filter(c => c.at > edit.dataset.synced)));
   show();
+  plexReview.start(() => { queue = queue.then(save); });
+  plexStarWars.start(() => { queue = queue.then(save); });
   // Changes that never reached the file are offered again.
   store(files => files.get('changes')).catch(() => {}).then(async found => {
     file = found;
-    if (!read().length) return;
+    if (!read().length && !plexReview.read().length && !plexStarWars.read().length) return;
     let saved = '';
-    try { saved = JSON.stringify(JSON.parse(await (await file.getFile()).text()).changes); } catch { }
-    if (saved !== JSON.stringify(read())) await save();
+    try { const old = JSON.parse(await (await file.getFile()).text()); saved = JSON.stringify([old.changes, old.shows || [], old.starwars || []]); } catch { }
+    if (saved !== JSON.stringify([read(), plexReview.read(), plexStarWars.read()])) await save();
   });
 })();
 '@
@@ -1053,7 +1143,7 @@ footer p { margin: 0 0 4px; }
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>To download ($($items.Count + $movieItems.Count))</title>
+<title>What to watch next</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2032%2032%22%3E%3Cpath%20d=%22M10%202l6%206%206-6%22%20fill=%22none%22%20stroke=%22%230b5cad%22%20stroke-width=%223%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3Crect%20x=%221%22%20y=%228%22%20width=%2230%22%20height=%2222%22%20rx=%225%22%20fill=%22%230b5cad%22/%3E%3Cpath%20d=%22M16%2012v12M10.5%2018.5l5.5%205.5%205.5-5.5%22%20fill=%22none%22%20stroke=%22%23fff%22%20stroke-width=%223.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E">
 <style>
 $style
@@ -1062,7 +1152,7 @@ $style
 <body>
 <main>
 $top
-<header><div><h1>To download</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).</p>$jump</div></header>
+<header><h1>What to watch next</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).$(if ($needsShows) { " <a href=`"#cycle`">Add $($Cycle.Needed) $(if ($Cycle.Needed -eq 1) { 'show' } else { 'shows' }) to continue the cycle</a>" })</p>$jump</header>
 $($body -join "`n")
 $(if ($notes.Count) { '<footer>' + (-join @($notes | ForEach-Object { "<p>$(& $encode $_)</p>" })) + '</footer>' })
 </main>
@@ -1435,7 +1525,7 @@ function Get-PlaylistRounds {
     $number = $StartRound
     while ($true) {
         $nextActive = @($active)
-        $blocked = @{}
+        $blocked = @{}; $exhausted = 0
         foreach ($show in @($active)) {
             if ($show.Identity -in $consumed) { continue }
             if ($queue[$show.Identity].Count) { continue }
@@ -1493,6 +1583,7 @@ function Get-PlaylistRounds {
                     $retired += [pscustomobject]@{ From = $show.Title; To = $candidate.Title; Round = $number; ManualOverride = $false }
                     continue
                 }
+                $exhausted++
                 if ($done) { $blocked[$show.Identity] = "$($show.Title): no downloadable episodes remain; cycle stops here" }
                 else { $blocked[$show.Identity] = "$($show.Title): no eligible next episode and no downloaded standby is ready; verify status or add content" }
                 continue
@@ -1528,7 +1619,10 @@ function Get-PlaylistRounds {
         $consumed = @(); $number++
     }
     return [pscustomobject]@{ Rounds = $rounds; ActiveIds = @($active.Identity); Cursors = $cursor; Replacements = $retired; Stop = @($stop | Select-Object -Unique)
-        CycleConsumed = $consumed; NextCycleNumber = $number }
+        CycleConsumed = $consumed; NextCycleNumber = $number
+        # Places only a new show can fill: vacant ones, and shows that ran out with no standby.
+        # A show waiting for a missing episode needs that episode instead.
+        NeededShows = $Count - $active.Count + $exhausted }
 }
 
 function Get-PlaylistMovieGroups {
