@@ -1,7 +1,6 @@
 """Remove the shows and movies marked in the daily review from JustWatch and copy both lists. Run through justwatch-sync.ps1.
 
-Only titles whose stored answer is "remove", with no newer answer waiting on the page, are
-removed. Nothing is ever added. JustWatch has no public access to lists: this repeats the
+Only titles whose newest answer is "remove" are removed, on the first run after it. Nothing is ever added. JustWatch has no public access to lists: this repeats the
 website's own requests, so JustWatch can break it.
 """
 import argparse, datetime, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
@@ -151,21 +150,20 @@ def read_shows(ask, pause):
 
 
 def marked(data, kind):
-    """Titles to remove: listed, answered "remove", and not answered otherwise since."""
+    """Titles to remove: listed, and "remove" is the newest answer, stored already or still on the page."""
     files = KINDS[kind]
     listed = {s['id'] for s in read_json(os.path.join(data, files['list']), {}).get(kind, [])}
     # A damaged file could hide a change of mind, so its error stops the removal.
     waiting = read_json(os.path.join(data, 'page-changes.json'), {}).get(kind) or []
-    newest = {}
+    review = read_json(os.path.join(data, files['review']), {})
+    answers = {c['Id']: c for c in review.get('Choices') or []}
+    # The manager stores the page's answers only after this sync, so the new ones are read here.
     for e in sorted(waiting, key=lambda e: str(e['at'])):
-        newest[e['id']] = e
-    result = []
-    for c in read_json(os.path.join(data, files['review']), {}).get('Choices') or []:
-        later = newest.get(c['Id'])
-        changed = later and str(later['at']) > str(c['At']) and later['choice'] != 'remove'
-        if c['Choice'] == 'remove' and c['Id'] in listed and re.fullmatch(files['id'], c['Id']) and not changed:
-            result.append(c)
-    return sorted(result, key=lambda c: c['At'])
+        since = answers[e['id']]['At'] if e['id'] in answers else review.get('Applied') or ''
+        if str(e['at']) > str(since):
+            answers[e['id']] = {'Id': e['id'], 'Title': e.get('title') or e['id'], 'Choice': e['choice'], 'At': e['at']}
+    return sorted((c for c in answers.values() if c['Choice'] == 'remove' and c['Id'] in listed and re.fullmatch(files['id'], c['Id'])),
+                  key=lambda c: str(c['At']))
 
 
 def remove(ask, kind, show, pause):

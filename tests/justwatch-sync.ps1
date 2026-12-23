@@ -9,6 +9,7 @@ Assert-True 'a preview removes nothing' $checks.preview
 Assert-True 'a removal the list does not confirm is an error' $checks.unconfirmed
 Assert-True 'after an error it waits before trying again' $checks.backs_off
 Assert-True 'the first removal ever is one show only' $checks.first_one
+Assert-True 'an answer still waiting on the page counts on the next run' $checks.next_run
 Assert-True 'only marked shows are removed, never one answered otherwise since' $checks.only_marked
 Assert-True 'a show leaves both the tracking and the watchlist' $checks.both_lists
 Assert-True 'a removed show leaves the local list' $checks.confirmed

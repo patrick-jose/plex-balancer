@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as data:
     save('review.json', dict(Choices=[choice(1, 'keep', 1), choice(2, 'remove', 2), choice(3, 'remove', 3), choice(4, 'remove', 4), choice(5, 'later', 5), choice(6, 'remove', 6), choice(99, 'remove', 7)]))
     page((3, 'keep'), (4, 'clear'), (7, 'remove'))
     code, out = run('--preview')
-    result['preview'] = code == 0 and not sent and '2 marked, 1 would be removed' in out
+    result['preview'] = code == 0 and not sent and '3 marked, 1 would be removed' in out
     broken['lies'] = True
     code, out = run()
     result['unconfirmed'] = code == 1 and removed() == ['ts2'] and 'still on JustWatch' in out and not load('justwatch-sync.json').get('Proven')
@@ -60,8 +60,10 @@ with tempfile.TemporaryDirectory() as data:
     code, out = run('--force')
     result['first_one'] = code == 0 and removed() == ['ts2'] and load('justwatch-sync.json')['Proven'] and 'ts2' not in account
     code, out = run()
-    result['only_marked'] = removed() == ['ts6'] and all(state is False for _, _, state in sent) and {'ts1', 'ts3', 'ts4', 'ts5', 'ts7'} <= account
-    result['both_lists'] = [o for o, _, _ in sent] == ['SetInWatchlist', 'setInTvShowTracking']
+    # ts7 was answered on the page only: the manager has not stored it yet.
+    result['next_run'] = 'ts7' in removed() and 'ts7' not in account
+    result['only_marked'] = removed() == ['ts6', 'ts7'] and all(state is False for _, _, state in sent) and {'ts1', 'ts3', 'ts4', 'ts5'} <= account
+    result['both_lists'] = [o for o, _, _ in sent] == ['SetInWatchlist', 'setInTvShowTracking'] * 2
     result['confirmed'] = 'ts6' not in {s['id'] for s in load('justwatch.json')['shows']}
     save('review.json', dict(Choices=[choice(n, 'remove', n) for n in (10, 11, 12)]))
     broken['stuck'] = 'ts11'
@@ -81,12 +83,14 @@ with tempfile.TemporaryDirectory() as data:
     for n in range(20, 61): account.discard(f'ts{n}')
     code, out = run('--force')
     result['shrunk'] = code == 1 and load('justwatch.json') == before
-    save('review-movies.json', dict(Choices=[dict(Id=f'tm{n}', Title=f'Film {n}', Choice=c, At=f'2026-01-01T10:00:{n:02}.000Z') for n, c in ((1, 'remove'), (2, 'keep'), (3, 'remove'), (4, 'remove'))]))
-    save('page-changes.json', dict(app='plex-balancer', changes=[], shows=[], movies=[dict(id='tm4', choice='keep', at='2026-01-01T11:00:00.000Z')]))
+    save('review-movies.json', dict(Applied='2026-01-01T10:30:00.000Z', Choices=[dict(Id=f'tm{n}', Title=f'Film {n}', Choice=c, At=f'2026-01-01T10:00:{n:02}.000Z') for n, c in ((1, 'remove'), (2, 'keep'), (3, 'remove'), (4, 'remove'))]))
+    save('page-changes.json', dict(app='plex-balancer', changes=[], shows=[], movies=[
+        dict(id='tm4', choice='keep', at='2026-01-01T11:00:00.000Z'), dict(id='tm5', choice='remove', at='2026-01-01T09:00:00.000Z'), dict(id='tm6', choice='remove', at='2026-01-01T11:00:01.000Z')]))
     code, out = run()
     result['film_first'] = sent == [('SetInWatchlist', 'tm1', False)] and 'tm1' not in films and load('justwatch-movies-sync.json')['Proven']
     code, out = run()
-    result['film_marked'] = sent == [('SetInWatchlist', 'tm3', False)] and {'tm2', 'tm4'} <= set(films) and len(load('justwatch-movies.json')['movies']) == 238
+    # tm5 was handled before (older than Applied) and has no stored answer any more.
+    result['film_marked'] = sent == [('SetInWatchlist', 'tm3', False), ('SetInWatchlist', 'tm6', False)] and {'tm2', 'tm4', 'tm5'} <= set(films) and len(load('justwatch-movies.json')['movies']) == 237
     def refused(): raise RuntimeError('JustWatch no longer accepts the saved sign-in: run justwatch-sync.ps1 -Setup again')
     code, out = run('--force', connect=refused)
     result['sign_in'] = code == 1 and '-Setup' in load('justwatch-movies-sync.json')['Error'] and '-Setup' in load('justwatch-sync.json')['Error']

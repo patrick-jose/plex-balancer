@@ -175,7 +175,7 @@ function Get-PlaylistReviewSection {
     $error = [string](Get-PlaylistProp $Review.Sync 'Error' '')
     $about = if ($Review.Sync -and -not $error) {
         $last = ([string](Get-PlaylistProp $Review.Sync 'LastSuccess' '')) -replace 'T(\d\d:\d\d).*', ' $1'
-        'They are removed from JustWatch by themselves, on the second hourly run after your answer. Until then you can change your mind here. ' + $(if ($last) { "Last synced: $last." } else { 'The first sync has not run yet.' })
+        'They are removed from JustWatch by themselves, on the next hourly run after your answer. Until then you can change your mind here. ' + $(if ($last) { "Last synced: $last." } else { 'The first sync has not run yet.' })
     }
     elseif ($ofMovies) {
         if ($error) { "Automatic removal is failing and is tried again every few hours: $error" } else { 'They are removed from JustWatch by themselves once justwatch-sync.ps1 -Setup has saved your sign-in.' }
