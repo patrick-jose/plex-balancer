@@ -54,6 +54,7 @@
                            }
                        ],
     "scanTimeoutSeconds":  120,
+    "temporaryAbsenceHours": 48,
     "metadataCacheHours":  24,
     "mediaIntegrityCheckEnabled":  false,
     "mediaInfoPath":  "",

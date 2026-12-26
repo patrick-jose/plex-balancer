@@ -1,5 +1,32 @@
 # Playlist manager
 
+## Not in Plex now never means deleted (2026-12-26, supersedes the rules below)
+
+The balancer moves files and the manager runs right after it. Until Plex has scanned the
+new place, moved episodes, movies and even whole shows are gone from it, and they often come
+back with new keys. Every decision must allow for that. The rule sits in one place, at the
+start of `playlist-manager.ps1`, before anything is decided:
+
+1. Wait until Plex is not scanning.
+2. If a file moved in the last day is not listed at its new place, or something the last run
+   saw is gone, update that Plex library and read everything again. A library is never
+   updated while one of its drives is unplugged.
+3. If something the playlist depends on is still away, **hold**: a queued item, or any
+   unwatched episode of a show in the playlist or the roster. On hold nothing is planned,
+   replaced, reordered, backfilled or offered for download, and no show loses its place or
+   its turn. Only the live playlist goes without the missing items, because Plex cannot list them.
+4. When it returns, it gets its exact slot back, found by its saved neighbours.
+
+It counts as deleted after 48 hours (`temporaryAbsenceHours`), or after 7 days while its file
+is still on disk. On an unplugged drive it never does. The queue is weeks long, so
+waiting costs nothing. Deleting a show on purpose therefore frees its place two days later.
+
+A movie counts as removed by hand only when it is still in the library under its saved key.
+Before, a movie that Plex dropped during a move was replaced by a random one.
+
+`playlist-data/library-seen.json` holds what the last run saw. The notice is `waiting-for-library`.
+Do not add a new check for missing media elsewhere: extend `Get-PlaylistAbsences`.
+
 ## Order is enforced on every run (2026-12-22, supersedes the rules below)
 
 Every normal run checks the TV order of the WHOLE managed queue and corrects it:
@@ -45,7 +72,7 @@ movie per five newly queued TV episodes, preserving the trailing cadence and the
 existing relative order/insertion point rather than appending after the movie reserve.
 
 A saved active show that is deliberately deleted from Plex (the whole series, not a
-temporary disk/key problem) is a roster vacancy, not a reason to pause the rotation.
+temporary disk/key problem) is a roster vacancy once the wait above is over.
 Drop the dead id from `ActiveIds` and from any unfinished cycle's consumed prefix,
 then promote an eligible standby (a show with an already downloaded, unwatched local
 episode) into the vacant slot so the 25-show shape is kept. If no standby has
@@ -159,7 +186,7 @@ playlist before the latest apply and before the latest retirement.
 
 With `maintenanceEnabled: true` and an initialized state, the existing hourly
 watcher runs playlist maintenance after balancing/reconcile, regardless of drive
-slack. It uses the same mutex and a 900-second child timeout. No schedule or Plex
+slack. It uses the same mutex and a 1500-second child timeout. No schedule or Plex
 startup setting is changed. Notices appear in `status.ps1`, the watcher log, and
 `playlist-data\notifications.json`; no external notification account is configured.
 

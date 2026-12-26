@@ -72,11 +72,31 @@ try {
         @(Get-PlaylistPlexItems "/playlists/$Id/items?includeGuids=1" | ForEach-Object { Convert-PlaylistMedia $_ })
     }
 
+    function Wait-PlaylistScan {
+        # True when Plex is not scanning any library.
+        $deadline = (Get-Date).AddSeconds([int]$script:PlaylistCfg.scanTimeoutSeconds)
+        while ($true) {
+            $busy = @((Invoke-PlaylistPlex '/library/sections').SelectNodes('Directory') | Where-Object { $_.GetAttribute('refreshing') -in @('1','true') })
+            if (-not $busy.Count) { return $true }
+            if ((Get-Date) -ge $deadline) { return $false }
+            Start-Sleep -Seconds 2
+        }
+    }
+
     function Update-PlaylistLibrarySection {
         param([string]$SectionId)
         $sectionsNow = @((Invoke-PlaylistPlex '/library/sections').SelectNodes('Directory'))
         $section = @($sectionsNow | Where-Object { $_.GetAttribute('key') -eq $SectionId })
         if ($section.Count -ne 1) { return $false }
+        # Scanning without one of its drives would make Plex forget everything on that drive.
+        foreach ($location in $section[0].SelectNodes('Location')) {
+            $root = [IO.Path]::GetPathRoot($location.GetAttribute('path'))
+            try { $ready = [IO.DriveInfo]::new($root).IsReady } catch { $ready = $false }
+            if (-not $ready) {
+                Add-PlaylistAlert "library-drive-$root" "The Plex library was not updated: drive $root is not connected."
+                return $false
+            }
+        }
         if ($section[0].GetAttribute('refreshing') -notin @('1','true')) {
             [void](Invoke-PlaylistPlex ("/library/sections/{0}/refresh" -f $SectionId))
         }
@@ -198,12 +218,65 @@ try {
     $script:SourcePlaylistId = $source[0].GetAttribute('ratingKey')
     $script:ManagedPlaylistId = $target[0].GetAttribute('ratingKey')
     if ($script:SourcePlaylistId -eq $script:ManagedPlaylistId) { throw 'Refusing to manage the original playlist.' }
-    $original = @(Read-ManagedItems $script:SourcePlaylistId)
-    $current = @(Read-ManagedItems $script:ManagedPlaylistId)
-    $originalSignature = ($original.Key -join ',')
+    # Never read Plex while it is scanning: the balancer has often just moved files.
+    $librarySettled = Wait-PlaylistScan
     $script:PlaylistSections = @((Invoke-PlaylistPlex '/library/sections').SelectNodes('Directory'))
     $library = @(Read-ManagedLibrary)
     $shows = @(Read-ManagedShows)
+    $refreshedSections = @{}
+    # What the last run saw, so that anything gone since then is noticed before any decision.
+    $seenPath = Join-Path $script:PlaylistData 'library-seen.json'
+    $saved = $null; $previouslySeen = @{}
+    if (Test-Path -LiteralPath $statePath) { $saved = [IO.File]::ReadAllText($statePath) | ConvertFrom-Json }
+    if (Test-Path -LiteralPath $seenPath) {
+        foreach ($entry in @([IO.File]::ReadAllText($seenPath) | ConvertFrom-Json | ForEach-Object { $_ })) { $previouslySeen[[string]$entry.Identity] = $entry }
+    }
+    elseif ($saved) { $previouslySeen = Update-PlaylistLibrarySeen -Seen @{} -Library @($saved.Queue) -Shows $shows -Now (Get-Date) }
+    $logDirectory = Join-Path $PSScriptRoot 'logs'
+    $seen = Update-PlaylistLibrarySeen -Seen $previouslySeen -Library $library -Shows $shows -Now (Get-Date)
+    $unlisted = @(Get-PlaylistUnlistedMoves -LogDirectory $logDirectory -Library $library -Now (Get-Date))
+    $absentNow = @($seen.Values | Where-Object { $_.AbsentSince -and -not $_.Watched })
+    if ($Apply -and ($unlisted.Count -or $absentNow.Count)) {
+        $toRefresh = @($absentNow | ForEach-Object { [string]$_.SectionId })
+        foreach ($section in $script:PlaylistSections) {
+            foreach ($location in $section.SelectNodes('Location')) {
+                $folder = $location.GetAttribute('path').TrimEnd('\', '/') + '\'
+                if (@($unlisted | Where-Object { $_.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) }).Count) { $toRefresh += $section.GetAttribute('key') }
+            }
+        }
+        $toRefresh = @($toRefresh | Where-Object { $_ } | Select-Object -Unique)
+        Write-Host "Updating the Plex library first: $($unlisted.Count) moved file(s) not listed yet, $($absentNow.Count) item(s) no longer listed."
+        foreach ($sectionId in $toRefresh) {
+            $refreshedSections[$sectionId] = Update-PlaylistLibrarySection $sectionId
+            if (-not $refreshedSections[$sectionId]) { $librarySettled = $false }
+        }
+        $library = @(Read-ManagedLibrary)
+        $shows = @(Read-ManagedShows)
+        $seen = Update-PlaylistLibrarySeen -Seen $previouslySeen -Library $library -Shows $shows -Now (Get-Date)
+    }
+    $queuedIds = @(); $playlistShowIds = @(); $retiredBefore = @()
+    if ($saved) {
+        $queuedIds = @(@($saved.Queue) + @(Get-PlaylistProp $saved 'Missing' @()) | Where-Object { $_ } | ForEach-Object { [string]$_.Identity })
+        $playlistShowIds = @(@($saved.ActiveIds) + @($seen.Values | Where-Object { $_.Identity -in $queuedIds } | ForEach-Object ShowId) | Where-Object { $_ } | Select-Object -Unique)
+        $retiredBefore = @(Get-PlaylistProp $saved 'Retired' @() | ForEach-Object { [string]$_.Item.Identity })
+    }
+    $absences = Get-PlaylistAbsences -Seen $seen -QueuedIds $queuedIds -ShowIds $playlistShowIds -RetiredIds $retiredBefore -MovedFiles (Get-PlaylistMovedFiles $logDirectory) `
+        -Now (Get-Date) -GraceHours ([double](Get-PlaylistProp $script:PlaylistCfg 'temporaryAbsenceHours' 48))
+    foreach ($entry in $absences.Gone) { $seen.Remove([string]$entry.Identity) }
+    Write-PlaylistJson -Path $seenPath -Value @($seen.Values)
+    # On hold the saved order, roster, cycle and movies stay exactly as they are.
+    $hold = $absences.Hold.Count -gt 0 -or -not $librarySettled
+    if ($hold) {
+        $why = if ($absences.Hold.Count) {
+            $names = @($absences.Hold | ForEach-Object { "$(if ($_.Entry.Type -eq 'episode') { '{0} S{1:00}E{2:00}' -f $_.Entry.Show, $_.Entry.Season, $_.Entry.Episode } else { $_.Entry.Title }) ($($_.Reason))" } | Sort-Object)
+            "$($names.Count) item(s) are temporarily unavailable: $(@($names | Select-Object -First 8) -join '; ')$(if ($names.Count -gt 8) { '; ...' })"
+        } else { 'Plex is still scanning' }
+        Add-PlaylistAlert 'waiting-for-library' "Waiting for the library: $why. Nothing is planned, replaced or given away until this is settled."
+    }
+    # Read the playlists only now: a refresh can drop or change their entries.
+    $original = @(Read-ManagedItems $script:SourcePlaylistId)
+    $current = @(Read-ManagedItems $script:ManagedPlaylistId)
+    $originalSignature = ($original.Key -join ',')
     $state = $null
     if (Test-Path -LiteralPath $statePath) {
         $state = [IO.File]::ReadAllText($statePath) | ConvertFrom-Json
@@ -298,7 +371,8 @@ try {
     $manualMovieRemovalIds = @()
     if ($state) {
         $retiredMovieIds = @($retirements + $recoveredRetirements | ForEach-Object { $_.Item.Identity })
-        $manualMovieRemovalIds = @(Get-PlaylistManualMovieRemovals -Queue @($state.Queue) -Current $current -RetiredIdentities $retiredMovieIds)
+        $manualMovieRemovalIds = @(Get-PlaylistManualMovieRemovals -Queue @($state.Queue) -Current $current -RetiredIdentities $retiredMovieIds -Library $library)
+        if ($hold) { $manualMovieRemovalIds = @() }
     }
     if ($Apply) {
         $backup = [pscustomobject]@{ At = (Get-Date).ToString('o'); SourceId = $script:SourcePlaylistId; TargetId = $script:ManagedPlaylistId; Source = $original; Target = $current }
@@ -318,7 +392,6 @@ try {
     $rebound = @()
     $deferred = @()
     $restored = @()
-    $refreshedSections = @{}
     $stateMissing = @()
     $stateMissingHistory = @()
     if ($state) {
@@ -326,7 +399,7 @@ try {
         $stateMissingHistory = @(Get-PlaylistProp $state 'MissingHistory' @())
 
         # First, look for deferred items that reappeared in Plex. Process them in
-        # saved-slot order and shift later slots by the number already inserted.
+        # saved-slot order, so a neighbour that was also missing is back before it is needed.
         $reappeared = @()
         foreach ($entry in @($stateMissing | Where-Object { $_ -and $_.Identity })) {
             $matches = @(Get-PlaylistMediaMatches -Wanted $entry -Library $library)
@@ -344,24 +417,22 @@ try {
                 } }
             }
         }
-        $restoreOffset = 0
         foreach ($restore in @($reappeared | Sort-Object { [int]$_.Entry.Position })) {
             $entry = $restore.Entry
-            $insertAt = [math]::Max(0, [int]$entry.Position + $restoreOffset)
+            $insertAt = Get-PlaylistRestoreIndex -Queue @($state.Queue) -Entry $entry
             foreach ($savedName in @('Queue', 'BaseQueue')) {
                 $savedItems = @(Get-PlaylistProp $state $savedName @())
                 if (-not $savedItems.Count) { continue }
                 if ($savedItems.Identity -contains $entry.Identity) { continue }
-                $state | Add-Member -NotePropertyName $savedName -NotePropertyValue (Insert-PlaylistQueueItem -Queue $savedItems -Position $insertAt -Item $restore.Item) -Force
+                $state | Add-Member -NotePropertyName $savedName -NotePropertyValue (Insert-PlaylistQueueItem -Queue $savedItems -Position (Get-PlaylistRestoreIndex -Queue $savedItems -Entry $entry) -Item $restore.Item) -Force
             }
-            $restoreOffset++
             $stateMissing = @($stateMissing | Where-Object { $_.Identity -ne $entry.Identity })
             $stateMissingHistory = @($stateMissingHistory) + @([pscustomobject]@{
                 Identity = $entry.Identity; Show = $entry.Show; Title = $entry.Title; Season = $entry.Season; Episode = $entry.Episode
                 Type = $entry.Type; FirstSeen = $entry.FirstSeen; ResolvedAt = (Get-Date).ToString('o'); How = 'Plex library item reappeared after refresh'
             })
             $restored += $restore.Item
-            Add-PlaylistAlert ('restored-missing-' + $entry.Identity) ("Restored '$($entry.Show) S$($entry.Season)E$($entry.Episode)' to its saved slot #$($insertAt + 1) after it reappeared in Plex.")
+            Add-PlaylistAlert ('restored-missing-' + $entry.Identity) ("Restored '$(if ($entry.Type -eq 'movie') { $entry.Title } else { "$($entry.Show) S$($entry.Season)E$($entry.Episode)" })' to its saved slot #$($insertAt + 1) after it reappeared in Plex.")
         }
         $state.Movies = @(@($state.Queue) | Where-Object Type -eq 'movie')
 
@@ -386,6 +457,10 @@ try {
                     # The refresh can bring back whole shows, so read both lists again.
                     # An old show list would drop those shows from the roster.
                     if ($refreshedSections[$sectionId]) { $library = @(Read-ManagedLibrary); $shows = @(Read-ManagedShows) }
+                    # It can also drop playlist entries; that is not somebody editing the playlist.
+                    $current = @(Read-ManagedItems $script:ManagedPlaylistId)
+                    $original = @(Read-ManagedItems $script:SourcePlaylistId)
+                    $originalSignature = ($original.Key -join ',')
                 }
                 if ($refreshedSections[$sectionId]) {
                     $matches = @(Get-PlaylistMediaMatches -Wanted $wanted -Library $library)
@@ -409,7 +484,7 @@ try {
             else {
                 $entry = @($stateMissing | Where-Object { $_.Identity -eq $wanted.Identity } | Select-Object -First 1)[0]
                 if (-not $entry) {
-                    $entry = New-PlaylistMissingEntry -Item $wanted -Position $qi
+                    $entry = New-PlaylistMissingEntry -Item $wanted -Position $qi -Queue $activeQueue
                     $stateMissing = @($stateMissing) + @($entry)
                 }
                 else { $entry.LastChecked = (Get-Date).ToString('o') }
@@ -562,6 +637,12 @@ try {
                     Add-PlaylistAlert ("file-moved-$($show.Identity)-$($movedFile.Season)-$($movedFile.Episode)") ("$($show.Title) S$('{0:00}' -f $movedFile.Season)E$('{0:00}' -f $movedFile.Episode) is not missing: the balancer moved it to $($movedFile.Path) and Plex has not listed it there yet.")
                 }
             }
+            # Away is not missing: never ask to download it again.
+            $away = @($absences.Hold | ForEach-Object Entry | Where-Object { $_.ShowId -eq $show.Identity } | ForEach-Object { "$($_.Season)-$($_.Episode)" })
+            if ($away.Count) {
+                $toDownload = @($toDownload | Where-Object { "$($_.Season)-$($_.Episode)" -notin $away })
+                $st | Add-Member -NotePropertyName DownloadMissing -NotePropertyValue $toDownload -Force
+            }
             if ($st.Known -and $toDownload.Count) {
                 $names = @($toDownload | ForEach-Object { 'S{0:00}E{1:00}' -f $_.Season, $_.Episode }) -join ', '
                 $showPoster = ''
@@ -593,7 +674,7 @@ try {
     $moviePlan = [pscustomobject]@{ Movies = $existingMovies; Stop = '' }
     [object[]]$roundMovieAnchors = @()
     if ($state -and -not $groups.Count) { $groups = @($state.Groups) }
-    if (-not $RecoverOnly -and -not $unresolved.Count) {
+    if (-not $RecoverOnly -and -not $unresolved.Count -and -not $hold) {
         $preserveCursorIds = @()
         if ($state -and $state.BaseQueue) {
             $baseEpisodeShowKeys = @($state.BaseQueue | Where-Object { $_.Type -eq 'episode' -and $_.ShowKey } | ForEach-Object { [string]$_.ShowKey } | Select-Object -Unique)
@@ -603,7 +684,7 @@ try {
         }
         # Shows that already have an episode in the unfinished cycle had their turn.
         $savedCycles = Get-PlaylistProp $state 'EpisodeCycles'
-        $cycleShowKeys = @($state.BaseQueue | Where-Object { $_.Type -eq 'episode' -and [string](Get-PlaylistProp $savedCycles ([string]$_.Identity) '') -eq [string]$cycleNumber } | ForEach-Object { [string]$_.ShowKey })
+        $cycleShowKeys = @(@($state.BaseQueue) + @($stateMissing) | Where-Object { $_ -and $_.Type -eq 'episode' -and [string](Get-PlaylistProp $savedCycles ([string]$_.Identity) '') -eq [string]$cycleNumber } | ForEach-Object { [string]$_.ShowKey })
         $cycleShowIds = @($shows | Where-Object { [string]$_.Key -in $cycleShowKeys } | ForEach-Object Identity)
         $newRounds = Get-PlaylistRounds -CycleShowIds $cycleShowIds -Shows $shows -Episodes $episodes -Original $original -Replacements @($script:PlaylistCfg.replacements) -TvStatus $status -Cursors $cursors -ActiveIds $activeIds -StartRound $cycleNumber -CycleConsumed $cycleConsumed -PreserveCursorIds $preserveCursorIds -QueueHistory @($state.BaseQueue)
         foreach ($reason in $newRounds.Stop) { Add-PlaylistAlert ('round-shortage-' + $reason.Split(':')[0]) $reason }
@@ -777,7 +858,7 @@ try {
 
     if ($RecoverOnly -and -not $state) { throw 'Recovery requires an initialized intended queue. Run a preview/initial apply first.' }
     $desired = @()
-    if ($RecoverOnly -or $unresolved.Count) { if ($state) { $desired = @($state.Queue) } }
+    if ($RecoverOnly -or $unresolved.Count -or $hold) { if ($state) { $desired = @($state.Queue) } }
     else { $desired = @(Merge-PlaylistContinuation -BaseQueue @($state.BaseQueue) -Rounds $rounds -Movies @($moviePlan.Movies) -MovieAnchors @($roundMovieAnchors)) }
     # Resolve old round/movie records through stable IDs after any Plex section refresh.
     $resolvedDesired = @()
@@ -819,7 +900,7 @@ try {
     # reorders existing entries, and the filled queue becomes the new protected
     # base so a later run cannot remove the inserted items as "unwanted".
     $cadenceFills = [pscustomobject]@{ Queue = $desired; Filled = @(); Unfilled = @() }
-    if ((Get-PlaylistProp $script:PlaylistCfg 'cadenceBackfill' $true) -and $state -and -not $RecoverOnly -and -not $unresolved.Count) {
+    if ((Get-PlaylistProp $script:PlaylistCfg 'cadenceBackfill' $true) -and $state -and -not $RecoverOnly -and -not $unresolved.Count -and -not $hold) {
         $cadenceFills = Fill-PlaylistCadenceGaps -Queue $desired -Shows $shows -Episodes $episodes `
             -Cursors $cursors -ActiveIds @($newRounds.ActiveIds) -TvStatus $status `
             -EpisodesPerMovie ([int]$script:PlaylistCfg.episodesPerMovie) `
@@ -840,7 +921,7 @@ try {
     # queue is protected from losing items, NOT from having its order corrected:
     # preserving a wrong order would bring the same mistake back on every run.
     $orderRepaired = $false
-    if (-not $RecoverOnly -and -not $unresolved.Count) {
+    if (-not $RecoverOnly -and -not $unresolved.Count -and -not $hold) {
         $orderRepair = Repair-PlaylistEpisodeOrder -Queue $desired -Shows $shows -EpisodeCycles $episodeCycles -OpenCycle ([int]$newRounds.NextCycleNumber)
         $episodeCycles = $orderRepair.EpisodeCycles
         if (@($orderRepair.Moved).Count) {
@@ -853,11 +934,11 @@ try {
             Add-PlaylistAlert ("cycle-duplicate-$($duplicate.Cycle)-$($duplicate.Show)") ("Cycle $($duplicate.Cycle) has $($duplicate.Count) episodes of $($duplicate.Show); no other cycle can take the extra one. Episode order is still correct.")
         }
     }
-    foreach ($gap in @(Get-PlaylistCadenceGaps -Queue $current -EpisodesPerMovie ([int]$script:PlaylistCfg.episodesPerMovie))) {
+    foreach ($gap in @(if (-not $hold) { Get-PlaylistCadenceGaps -Queue $current -EpisodesPerMovie ([int]$script:PlaylistCfg.episodesPerMovie) })) {
         $key = 'cadence-gap-live-' + $gap.PreviousMovie.Identity + '-' + $gap.NextMovie.Identity
         Add-PlaylistAlert $key ("Managed live playlist cadence gap: {0} TV episodes between movie #{1} '{2}' and movie #{3} '{4}' (expected {5}). Review the managed order; no source-playlist or media changes were made." -f $gap.EpisodeCount,$gap.PreviousPosition,$gap.PreviousMovie.Title,$gap.NextPosition,$gap.NextMovie.Title,[int]$script:PlaylistCfg.episodesPerMovie)
     }
-    foreach ($gap in @(Get-PlaylistCadenceGaps -Queue $desired -EpisodesPerMovie ([int]$script:PlaylistCfg.episodesPerMovie))) {
+    foreach ($gap in @(if (-not $hold) { Get-PlaylistCadenceGaps -Queue $desired -EpisodesPerMovie ([int]$script:PlaylistCfg.episodesPerMovie) })) {
         $key = 'cadence-gap-intended-' + $gap.PreviousMovie.Identity + '-' + $gap.NextMovie.Identity
         Add-PlaylistAlert $key ("Managed intended playlist cadence gap: {0} TV episodes between movie #{1} '{2}' and movie #{3} '{4}' (expected {5}). Review the proposed order before applying." -f $gap.EpisodeCount,$gap.PreviousPosition,$gap.PreviousMovie.Title,$gap.NextPosition,$gap.NextMovie.Title,[int]$script:PlaylistCfg.episodesPerMovie)
     }
@@ -985,7 +1066,7 @@ try {
         foreach ($alertId in @($script:PlaylistAlerts.Keys | Where-Object { $_ -like 'cadence-gap-live-*' -or $_ -like 'cadence-gap-intended-*' })) {
             $script:PlaylistAlerts.Remove($alertId)
         }
-        foreach ($gap in @(Get-PlaylistCadenceGaps -Queue $desired -EpisodesPerMovie ([int]$script:PlaylistCfg.episodesPerMovie))) {
+        foreach ($gap in @(if (-not $hold) { Get-PlaylistCadenceGaps -Queue $desired -EpisodesPerMovie ([int]$script:PlaylistCfg.episodesPerMovie) })) {
             $key = 'cadence-gap-live-' + $gap.PreviousMovie.Identity + '-' + $gap.NextMovie.Identity
             Add-PlaylistAlert $key ("Managed live playlist cadence gap: {0} TV episodes between movie #{1} '{2}' and movie #{3} '{4}' (expected {5}). Review the managed order; no source-playlist or media changes were made." -f $gap.EpisodeCount,$gap.PreviousPosition,$gap.PreviousMovie.Title,$gap.NextPosition,$gap.NextMovie.Title,[int]$script:PlaylistCfg.episodesPerMovie)
         }

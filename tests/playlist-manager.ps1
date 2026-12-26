@@ -289,9 +289,9 @@ $slotBad = $false
 try { Replace-PlaylistMissingMovieSlots -Queue $slotQueue -MovieOrder $slotMovies -MissingIdentities @('slot-missing-a','slot-missing-b') -Replacements @((Media 'slot-replacement-a'),(Media 'slot-replacement-a')) } catch { $slotBad = $true }
 Assert-True 'replacement refuses duplicate random selections' $slotBad
 $slotCurrent = @($slotQueue | Where-Object { $_.Identity -cne 'slot-missing-a' })
-$manualRemoved = @(Get-PlaylistManualMovieRemovals -Queue $slotQueue -Current $slotCurrent)
+$manualRemoved = @(Get-PlaylistManualMovieRemovals -Queue $slotQueue -Current $slotCurrent -Library $slotQueue)
 Assert-Equal 'a movie manually removed from the managed playlist becomes a replacement slot' ($manualRemoved -join ',') 'slot-missing-a'
-$retiredNotReplaced = @(Get-PlaylistManualMovieRemovals -Queue $slotQueue -Current $slotCurrent -RetiredIdentities @('slot-missing-a'))
+$retiredNotReplaced = @(Get-PlaylistManualMovieRemovals -Queue $slotQueue -Current $slotCurrent -Library $slotQueue -RetiredIdentities @('slot-missing-a'))
 Assert-Equal 'explicit watched retirement is not treated as a random replacement slot' $retiredNotReplaced.Count 0
 $replacementGroupMovies = @((Media 'replacement-franchise-1'),(Media 'replacement-franchise-2'))
 $replacementGroup = [pscustomobject]@{ Id='replacement-franchise'; Name='replacement franchise'; Kind='franchise'; Members=$replacementGroupMovies }
@@ -916,6 +916,60 @@ Assert-Equal 'queue insert places an item at the start' ((Insert-PlaylistQueueIt
 Assert-Equal 'queue insert places an item in the middle' ((Insert-PlaylistQueueItem -Queue $insertBase -Position 2 -Item (Media 'insert-mid')).Identity -join ',') 'insert-a,insert-b,insert-mid,insert-c'
 Assert-Equal 'queue insert appends beyond the tail' ((Insert-PlaylistQueueItem -Queue $insertBase -Position 9 -Item (Media 'insert-last')).Identity -join ',') 'insert-a,insert-b,insert-c,insert-last'
 
+# --- Temporary absence (2026-12-26): a move makes Plex drop files for a while. ---
+Assert-Equal 'a movie Plex lost is not a manual removal' @(Get-PlaylistManualMovieRemovals -Queue $slotQueue -Current $slotCurrent -Library $slotCurrent).Count 0
+$rekeyed = Media 'slot-missing-a'; $rekeyed.Key = 'new-key'
+Assert-Equal 'a movie Plex added again under a new key is not a manual removal' @(Get-PlaylistManualMovieRemovals -Queue $slotQueue -Current $slotCurrent -Library (@($slotCurrent) + @($rekeyed))).Count 0
+
+$awayTmp = Join-Path ([IO.Path]::GetTempPath()) ('absence-test-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($awayTmp)
+try {
+    $now = [datetime]::new(2026, 12, 26, 18, 0, 0)
+    function AwayMedia([string]$Id, [string]$Type, [int]$Episode, [string]$File) {
+        $x = Media "plex://$Id" $Type $Episode $(if ($Type -eq 'episode') { 'away-show' } else { '' })
+        $x.Paths = @((Join-Path $awayTmp $File)); $x | Add-Member SectionId '2' -PassThru
+    }
+    $awayShow = Media 'away-show' 'show'; $awayShow.Identity = 'plex://show/away'
+    $e1 = AwayMedia 'e1' 'episode' 1 'e1.mkv'; $e2 = AwayMedia 'e2' 'episode' 2 'e2.mkv'; $film = AwayMedia 'film' 'movie' 0 'film.mkv'
+    $seenAll = Update-PlaylistLibrarySeen -Seen @{} -Library @($e1, $e2, $film) -Shows @($awayShow) -Now $now
+    $seenLess = Update-PlaylistLibrarySeen -Seen $seenAll -Library @($e1) -Shows @() -Now $now
+    $later = { param($Hours, $Extra = @{}) $a = @{ Seen = $seenLess; QueuedIds = @('plex://film'); ShowIds = @('plex://show/away'); Now = $now.AddHours($Hours) }; foreach ($k in $Extra.Keys) { $a[$k] = $Extra[$k] }; Get-PlaylistAbsences @a }
+    Assert-Equal 'a queued movie and an episode of an active show are waited for' (@((& $later 1).Hold.Entry.Identity | Sort-Object) -join ',') 'plex://e2,plex://film'
+    Assert-Equal 'nothing is given up during the wait' @((& $later 47).Gone).Count 0
+    Assert-Equal 'after two days without the file it counts as deleted' "$(@((& $later 49).Hold).Count)/$(@((& $later 49).Gone).Count)" '0/2'
+    Assert-Equal 'a file known to have been moved is waited for longer' (@((& $later 49 @{ MovedFiles = @{ 'film.mkv' = 'X:\film.mkv' } }).Hold.Entry.Identity) -join ',') 'plex://film'
+    [IO.File]::WriteAllText((Join-Path $awayTmp 'e2.mkv'), 'x')
+    Assert-Equal 'a file that is still on disk is waited for longer' (@((& $later 49).Hold.Entry.Identity) -join ',') 'plex://e2'
+    Assert-Equal 'media the playlist does not use never stops it' @((& $later 1 @{ QueuedIds = @(); ShowIds = @() }).Hold).Count 0
+    Assert-Equal 'a retired item is not waited for' (@((& $later 1 @{ RetiredIds = @('plex://film') }).Hold.Entry.Identity) -join ',') 'plex://e2'
+    $offline = [char[]](90..68) | Where-Object { -not [IO.DriveInfo]::new("$_").IsReady } | Select-Object -First 1
+    $seenLess['plex://film'].Paths = @("${offline}:\film.mkv")
+    Assert-True 'an unplugged drive never turns into a deletion' ('plex://film' -in @((& $later 5000).Hold.Entry.Identity))
+    $seenAgain = Update-PlaylistLibrarySeen -Seen $seenLess -Library @($e1) -Shows @() -Now $now.AddHours(9)
+    Assert-Equal 'the wait counts from the first absence' $seenAgain['plex://e2'].AbsentSince $now.ToString('o')
+    $back = Update-PlaylistLibrarySeen -Seen $seenAgain -Library @($e1, $e2, $film) -Shows @($awayShow) -Now $now
+    Assert-Equal 'returning ends the wait' @($back.Values | Where-Object AbsentSince).Count 0
+    $again = AwayMedia 'other' 'episode' 2 'e2.mkv'
+    Assert-False 'a file Plex matched again under another identity is not away' (Update-PlaylistLibrarySeen -Seen $seenAll -Library @($e1, $again, $film) -Shows @($awayShow) -Now $now).ContainsKey('plex://e2')
+    $moveLine = { param($At, $File) ([ordered]@{ at = $At.ToString('o'); event = 'moved'; dest = (Join-Path $awayTmp $File) } | ConvertTo-Json -Compress) }
+    $real = Get-Date
+    [IO.File]::WriteAllLines((Join-Path $awayTmp 'moves-20261226.jsonl'), [string[]]@((& $moveLine $real 'e2.mkv'), (& $moveLine $real 'nowhere.mkv'), (& $moveLine $real.AddDays(-3) 'old.mkv')))
+    [IO.File]::WriteAllText((Join-Path $awayTmp 'old.mkv'), 'x')
+    Assert-Equal 'a fresh move Plex does not list asks for a library update' (@(Get-PlaylistUnlistedMoves -LogDirectory $awayTmp -Library @($e1) -Now $real | ForEach-Object { [IO.Path]::GetFileName($_) }) -join ',') 'e2.mkv'
+    Assert-Equal 'a listed move asks for nothing' @(Get-PlaylistUnlistedMoves -LogDirectory $awayTmp -Library @($e1, $e2) -Now $real).Count 0
+}
+finally { Remove-Item -LiteralPath $awayTmp -Recurse -Force }
+# Slots come back by their neighbours: r1 is watched meanwhile, and r3 and r4 are both away.
+$slots = @(1..6 | ForEach-Object { Media "r$_" })
+$away3 = New-PlaylistMissingEntry -Item $slots[2] -Position 2 -Queue $slots; $away4 = New-PlaylistMissingEntry -Item $slots[3] -Position 3 -Queue $slots
+$slotNow = @($slots[1], $slots[4], $slots[5])
+foreach ($entry in $away3, $away4) { $slotNow = @(Insert-PlaylistQueueItem -Queue $slotNow -Position (Get-PlaylistRestoreIndex -Queue $slotNow -Entry $entry) -Item $entry) }
+Assert-Equal 'returning items get their exact slots back' ($slotNow.Identity -join ',') 'r2,r3,r4,r5,r6'
+Assert-Equal 'an entry saved without neighbours uses its position' (Get-PlaylistRestoreIndex -Queue $slots -Entry ([pscustomobject]@{ Position = 4 })) 4
+Assert-True 'the manager waits for Plex before reading anything from it' ($managerSource.IndexOf('$librarySettled = Wait-PlaylistScan') -gt 0 -and $managerSource.IndexOf('$librarySettled = Wait-PlaylistScan') -lt $managerSource.IndexOf('$library = @(Read-ManagedLibrary)'))
+Assert-Equal 'planning, backfill, order repair and the saved order all respect the wait' ([regex]::Matches($managerSource, '-not \$unresolved\.Count -and -not \$hold\)|\$unresolved\.Count -or \$hold\)').Count) 4
+Assert-True 'the library is never updated while one of its drives is unplugged' ($managerSource.Contains('The Plex library was not updated: drive'))
+
 $ledgerTmp = Join-Path ([IO.Path]::GetTempPath()) ('missing-ledger-test-' + [guid]::NewGuid().ToString('N') + '.md')
 try {
     [IO.File]::WriteAllText($ledgerTmp, "# Library: episodes missing locally`n`n- **Last updated:** 2026-11-17 06:50 -03:00`n- **Source of truth:** keep me too.`n`nProse that must survive, including from jury duty.`n")
@@ -1178,7 +1232,7 @@ $libSource = [IO.File]::ReadAllText((Join-Path $script:TestRoot 'playlist-lib.ps
 Assert-True 'manager persists re-bound keys across Queue, BaseQueue and Movies' `
     ($managerSource.Contains("foreach (`$savedName in @('Queue', 'BaseQueue', 'Movies'))") -and $managerSource.Contains("re-keyed Plex item(s) by stable identity across Queue, BaseQueue and Movies"))
 Assert-True 'manager defers missing media without blocking the playlist' ($managerSource -match 'Deferred missing item:' -and $managerSource -match 'deferred-missing-media')
-Assert-True 'manager restores reappeared media at its saved slot' ($managerSource -match 'Insert-PlaylistQueueItem -Queue \$savedItems -Position \$insertAt' -and $managerSource -match 'restored-missing-')
+Assert-True 'manager restores reappeared media at its saved slot' ($managerSource -match 'Insert-PlaylistQueueItem -Queue \$savedItems -Position \(Get-PlaylistRestoreIndex -Queue \$savedItems -Entry \$entry\)' -and $managerSource -match 'restored-missing-')
 Assert-True 'manager records deferral, restoration and rebind counts in the result' `
     ($managerSource -match 'DeferredMissing = @\(\$deferred\).Count' -and $managerSource -match 'RestoredMissing = @\(\$restored\).Count' -and $managerSource -match 'ReboundKeys = @\(\$rebound\).Count')
 Assert-True 'manager refuses duplicate identities before writing a proposal' ($managerSource -match 'Refusing to write a playlist with duplicate identities')

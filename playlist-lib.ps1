@@ -134,13 +134,102 @@ function Insert-PlaylistQueueItem {
     return @($list.ToArray())
 }
 
+# --- Temporary absence ---------------------------------------------------------
+# The balancer moves files and Plex drops them until it has scanned the new place, often
+# giving them new keys. "Not in Plex now" therefore never means "deleted". Everything seen
+# in the library is remembered; while something the playlist depends on is away, the manager
+# plans nothing, replaces nothing and gives no place away. Only a long absence is a deletion.
+function Update-PlaylistLibrarySeen {
+    param([hashtable]$Seen, [object[]]$Library, [object[]]$Shows, [datetime]$Now)
+    $showIds = @{}; foreach ($show in $Shows) { $showIds[[string]$show.Key] = [string]$show.Identity }
+    $result = @{}; $listed = @{}
+    foreach ($item in $Library) {
+        foreach ($path in $item.Paths) { $listed[$path.ToLowerInvariant()] = $true }
+        # Before Plex has matched a new file its identity is provisional and will change.
+        if ([string]$item.Identity -notlike 'plex://*') { continue }
+        $result[[string]$item.Identity] = [pscustomobject]@{ Identity = [string]$item.Identity; Type = $item.Type; Title = $item.Title; Show = $item.Show
+            ShowId = [string]$showIds[[string]$item.ShowKey]; Season = [int]$item.Season; Episode = [int]$item.Episode; SectionId = [string]$item.SectionId
+            Paths = @($item.Paths); Watched = [bool]$item.Watched; AbsentSince = '' }
+    }
+    foreach ($id in $Seen.Keys) {
+        if ($result.ContainsKey($id)) { continue }
+        $entry = $Seen[$id]
+        # The same file under another identity was matched again, not lost.
+        if (@($entry.Paths | Where-Object { $_ -and $listed.ContainsKey($_.ToLowerInvariant()) }).Count) { continue }
+        $copy = $entry.PSObject.Copy()
+        if (-not $copy.AbsentSince) { $copy.AbsentSince = $Now.ToString('o') }
+        $result[$id] = $copy
+    }
+    return $result
+}
+
+function Get-PlaylistAbsences {
+    # Hold: away, but not proven gone, and the playlist depends on it. Gone: stop waiting.
+    param([hashtable]$Seen, [string[]]$QueuedIds = @(), [string[]]$ShowIds = @(), [string[]]$RetiredIds = @(),
+        [hashtable]$MovedFiles = @{}, [datetime]$Now, [double]$GraceHours = 48, [double]$FileGraceHours = 168)
+    $hold = @(); $gone = @()
+    foreach ($entry in @($Seen.Values | Where-Object AbsentSince)) {
+        if ($entry.Watched -or $entry.Identity -in $RetiredIds) { $gone += $entry; continue }
+        $hours = ($Now - [datetime]::Parse($entry.AbsentSince, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)).TotalHours
+        $offline = $false; $exists = $false
+        foreach ($path in @($entry.Paths | Where-Object { $_ })) {
+            try {
+                if (-not [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path)).IsReady) { $offline = $true }
+                elseif ([IO.File]::Exists($path)) { $exists = $true }
+            }
+            catch { $offline = $true }
+            if ($MovedFiles.ContainsKey([IO.Path]::GetFileName($path))) { $exists = $true }
+        }
+        $reason = if ($offline) { 'its drive is not connected' }
+            elseif ($exists -and $hours -lt $FileGraceHours) { 'the file exists and Plex has not listed it yet' }
+            elseif ($hours -lt $GraceHours) { 'it left Plex a short time ago' }
+            else { '' }
+        if (-not $reason) { $gone += $entry; continue }
+        if ($entry.Identity -in $QueuedIds -or ($entry.ShowId -and $entry.ShowId -in $ShowIds)) {
+            $hold += [pscustomobject]@{ Entry = $entry; Reason = $reason }
+        }
+    }
+    return [pscustomobject]@{ Hold = @($hold); Gone = @($gone) }
+}
+
+function Get-PlaylistUnlistedMoves {
+    # Files moved in the last day that Plex does not list at their new place.
+    param([string]$LogDirectory, [object[]]$Library, [datetime]$Now)
+    if (-not $LogDirectory -or -not (Test-Path -LiteralPath $LogDirectory -PathType Container)) { return @() }
+    $listed = @{}; foreach ($item in $Library) { foreach ($path in $item.Paths) { $listed[$path.ToLowerInvariant()] = $true } }
+    $found = @{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $LogDirectory -Filter 'moves-*.jsonl' -File | Where-Object { $_.LastWriteTime -gt $Now.AddDays(-1) })) {
+        foreach ($line in [IO.File]::ReadAllLines($file.FullName, [Text.Encoding]::UTF8)) {
+            if (-not $line.Contains('"moved"')) { continue }
+            try { $event = $line | ConvertFrom-Json; $at = [datetime]::Parse($event.at, [cultureinfo]::InvariantCulture) } catch { continue }
+            $dest = [string](Get-PlaylistProp $event 'dest' '')
+            if ($event.event -ne 'moved' -or $at -lt $Now.AddDays(-1) -or $dest -notmatch '\.(mkv|mp4|avi|m4v|mov|ts|m2ts|wmv|webm)$') { continue }
+            if (-not $listed.ContainsKey($dest.ToLowerInvariant()) -and [IO.File]::Exists($dest)) { $found[$dest] = $true }
+        }
+    }
+    return @($found.Keys)
+}
+
+function Get-PlaylistRestoreIndex {
+    # The slot of a returning item, found by its saved neighbours: a plain position is
+    # wrong as soon as anything before it is watched, added or also missing.
+    param([object[]]$Queue, $Entry)
+    $at = @{}; for ($i = 0; $i -lt $Queue.Count; $i++) { $at[[string]$Queue[$i].Identity] = $i }
+    foreach ($id in @(Get-PlaylistProp $Entry 'After' @())) { if ($at.ContainsKey([string]$id)) { return $at[[string]$id] + 1 } }
+    foreach ($id in @(Get-PlaylistProp $Entry 'Before' @())) { if ($at.ContainsKey([string]$id)) { return $at[[string]$id] } }
+    return [math]::Max(0, [math]::Min([int]$Entry.Position, $Queue.Count))
+}
+
 function New-PlaylistMissingEntry {
-    param($Item, [int]$Position, [string]$Reason = 'no Plex library item after section refresh')
+    param($Item, [int]$Position, [string]$Reason = 'no Plex library item after section refresh', [object[]]$Queue = @())
+    # Nearest neighbours first.
+    $after = @(for ($i = $Position - 1; $i -ge 0 -and $i -ge $Position - 40 -and $i -lt $Queue.Count; $i--) { [string]$Queue[$i].Identity })
+    $before = @(for ($i = $Position + 1; $i -lt $Queue.Count -and $i -le $Position + 40; $i++) { [string]$Queue[$i].Identity })
     $now = (Get-Date).ToString('o')
     [pscustomobject]@{ Identity = $Item.Identity; Ids = @($Item.Ids); Key = [string]$Item.Key
         Type = $Item.Type; Title = $Item.Title; Show = $Item.Show; ShowKey = $Item.ShowKey
         Season = [int]$Item.Season; Episode = [int]$Item.Episode; SectionId = $Item.SectionId
-        Paths = @($Item.Paths); Position = $Position; FirstSeen = $now; LastChecked = $now; Reason = $Reason }
+        Paths = @($Item.Paths); Position = $Position; After = $after; Before = $before; FirstSeen = $now; LastChecked = $now; Reason = $Reason }
 }
 
 function Update-PlaylistMissingLedger {
@@ -2122,10 +2211,14 @@ function Replace-PlaylistMissingMovieSlots {
 }
 
 function Get-PlaylistManualMovieRemovals {
-    param([object[]]$Queue, [object[]]$Current, [string[]]$RetiredIdentities = @())
+    # Plex also drops a playlist entry when it loses the file or adds it again under a new
+    # key. Only a movie still in the library under its saved key was removed by the user.
+    param([object[]]$Queue, [object[]]$Current, [string[]]$RetiredIdentities = @(), [object[]]$Library = @())
     $currentIds = @($Current | ForEach-Object Identity)
+    $libraryKeys = @{}; foreach ($item in $Library) { if ($item.Type -eq 'movie') { $libraryKeys[[string]$item.Identity] = [string]$item.Key } }
     return @($Queue | Where-Object {
-        $_.Type -eq 'movie' -and $_.Identity -notin $currentIds -and $_.Identity -notin $RetiredIdentities
+        $_.Type -eq 'movie' -and $_.Identity -notin $currentIds -and $_.Identity -notin $RetiredIdentities -and
+        $libraryKeys[[string]$_.Identity] -ceq [string]$_.Key
     } | ForEach-Object Identity)
 }
 
