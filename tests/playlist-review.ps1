@@ -60,6 +60,8 @@ try {
 
     [void](& $review)
     $ids = @((& $review).Items.Id)
+    # Show 60 has no TMDb id, so it goes last: the checks below need one for the shows they pick.
+    $ids = @($ids | Where-Object { $_ -ne 'ts60' }) + @($ids | Where-Object { $_ -eq 'ts60' })
     & $answer @((& $event 1 $ids[0] 'keep' $true), (& $event 2 $ids[1] 'remove'), (& $event 3 $ids[2] 'later'), (& $event 4 $ids[3] 'keep'), (& $event 5 'ts999' 'remove'), (& $event 6 $ids[4] 'nonsense'))
     $r = & $review 10 0
     Assert-True 'answers from the page are stored' ($r.Kept.Count -eq 2 -and $r.Removed.Count -eq 1 -and $r.Removed[0].Id -eq $ids[1] -and $r.Applied -eq '2026-01-01T10:00:06.000Z')
@@ -85,11 +87,11 @@ try {
     Assert-True 'show texts are escaped in the review' ($text.Contains('A &lt;/script&gt;&lt;b&gt;plot') -and $text.Contains('Show &lt;'))
     Assert-Equal 'all cards start hidden, so the list never shows at once' ([regex]::Matches($text, '<li class="cand" data-review="[^"]+" tabindex="-1" hidden')).Count $r.Items.Count
 
-    Assert-True 'without the automatic sync the page offers the manual cleanup' ($text -match '</p><p><button type="button" class="drop" id="review-copy"')
-    [IO.File]::WriteAllText((Join-Path $tmp 'justwatch-sync.json'), '{"LastSuccess":"2026-01-02T03:04:05","Error":""}')
     Assert-Equal 'the text scrolls apart from the answers, which stay in one place' ([regex]::Matches($text, '<div class="what"><div class="about">(?:(?!</li>)[\s\S])*?</p>\s*</div><div class="acts choose"></div><div class="acts links">')).Count $r.Items.Count
     Assert-True 'the row of links is as tall without any link' ($text.Contains('.review .links { min-height: 48px;'))
 
+    Assert-True 'without the automatic sync the page offers the manual cleanup' ($text -match '</p><p><button type="button" class="drop" id="review-copy"')
+    [IO.File]::WriteAllText((Join-Path $tmp 'justwatch-sync.json'), '{"LastSuccess":"2026-01-02T03:04:05","Error":""}')
     Write-PlaylistDownloadList -Path $page -Review (& $review 60 60)
     $synced = [IO.File]::ReadAllText($page)
     Assert-True 'with it, removal needs no more steps' ($synced.Contains('Last synced: 2026-01-02 03:04.') -and $synced -match '<p hidden><button type="button" class="drop" id="review-copy"')
