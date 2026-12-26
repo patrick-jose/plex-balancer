@@ -309,7 +309,7 @@ html { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 :root { --screen: 100vh; }
 main { max-width: 1640px; padding-top: 16px; padding-bottom: 16px; }
-@media (max-width: 1699px) { .detail { display: none; } }
+@media (max-width: 1199px) { .detail { display: none; } }
 .first, .area { display: flex; flex-direction: column; }
 .first { min-height: calc(var(--screen) - 32px); margin-bottom: 32px; scroll-margin-top: 16px; }
 .first .area { flex: 1; margin-bottom: 0; padding-bottom: 20px; }
@@ -417,7 +417,7 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
   .first header nav { grid-column: 3; grid-row: 1 / span 2; justify-self: end; justify-content: flex-end; margin: 0; }
   .first header .down { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
 }
-@media (min-width: 1700px) {
+@media (min-width: 1200px) {
   main { max-width: 3000px; padding-top: 16px; padding-bottom: 16px; }
   main > .area { padding-bottom: 12px; }
   .area-name { margin-bottom: 20px; padding-top: 10px; padding-bottom: 10px; }

@@ -260,7 +260,7 @@ $script:PlaylistReviewStyle = @'
 .review-box .rows li { grid-template-columns: minmax(0, 1fr) auto; }
 .review-box .rows .acts { margin: 0; padding: 0; justify-content: flex-end; }
 /* Wide screen: a large card, with both lists beside it instead of below. */
-@media (min-width: 1700px) {
+@media (min-width: 1200px) {
   .review-box:not([hidden]) { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: auto auto auto 1fr; column-gap: 48px; }
   .review-box > .head { grid-column: 1 / -1; }
   .review-day { width: 480px; height: 16px; }

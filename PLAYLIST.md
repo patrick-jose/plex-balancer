@@ -399,7 +399,8 @@ plain text. The page is made to be opened in a browser and reloads itself every 
 
 The page is titled "What to watch next". Under storage and that title come the daily review,
 movies, shows (episodes to download, the cycle, shows to consider) and Star Wars, in that order.
-Each section is at least one screen tall, and the arrow at its end goes to the next one.
+Each section is at least one screen tall, and the arrow at its end goes to the next one. In windows from
+1200 pixels wide the page scales itself, down to 70%, so that each section fits the screen.
 
 **Storage** is a dashboard (`playlist-storage.ps1`): when the light will turn green, what to watch
 next, what fills each drive, watched files still on disk, the movies waiting longest, what was added
@@ -431,7 +432,15 @@ the list with their release date, but do not take a slot in the current round. T
 Films not originally in English show both names, English and original; the search box finds
 either one, and the text of your note.
 
-The page is one plain file, without a server. To use it as an app, make a Windows shortcut to
+**On the home network**: run `page-server.ps1 -Setup` once (it asks for administrator rights) to open
+the page from a phone, TV or another computer. Without a switch it shows the address; `-Remove` undoes
+it. A task starts `page_server.py` at every sign-in, and a firewall rule on port 8090 lets in only the
+local network. **Remove**, **Add a movie**, the review answers and the Star Wars marks work from there
+too: the server saves them in `page-changes.json`, and the next hourly run applies them. When two
+devices save at once, the changes are merged. There is no password, so anyone on that network can see
+the page and change the lists, but only the page, its icons and that one file can be reached.
+
+On this computer the page is one plain file and needs no server. To use it as an app, make a Windows shortcut to
 `chrome.exe --app=file:///<path of this folder>/LIBRARY-MANAGER.html`: it opens in its own window.
 For its own taskbar button and icon, the shortcut must be in the Start menu, and its
 `System.AppUserModel.ID` property must match the ID Chrome gives that window (it starts with

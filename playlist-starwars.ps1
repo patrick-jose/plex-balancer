@@ -348,6 +348,6 @@ $script:PlaylistStarWarsStyle = @'
 .saga-state { font-size: 14px; }
 li[data-state=done] .saga-state::before { content: "\2713\a0"; color: var(--good); font-weight: 700; }
 #starwars .more a { color: var(--accent); }
-@media (min-width: 1700px) { .eras { columns: 3 520px; } }
+@media (min-width: 1200px) { .eras { columns: 3 520px; } }
 @media (max-width: 620px) { .saga-cards .cand { grid-template-columns: 96px minmax(0, 1fr); gap: 16px; padding: 16px; } .eras .rows li { gap: 8px; } .eras .rows .drop { padding: 6px 8px; } }
 '@

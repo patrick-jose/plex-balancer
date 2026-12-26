@@ -143,7 +143,7 @@ const reviewOf = (prefix, ofMovies, changed) => {
     changed();
   };
   // Beside the card there is room for both lists.
-  if (matchMedia('(min-width: 1700px)').matches) for (const kind of ['kept', 'removed']) get(kind).open = true;
+  if (matchMedia('(min-width: 1200px)').matches) for (const kind of ['kept', 'removed']) get(kind).open = true;
   get('done').querySelector('button').onclick = () => { const d = day(); d.goal = d.done + DAILY; setDay(d); touched = Date.now(); draw(); focus(); };
   get('undo').onclick = back;
   for (const kind of ['kept', 'removed']) get(kind).ontoggle = () => lists(choices());

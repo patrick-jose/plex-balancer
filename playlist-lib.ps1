@@ -893,7 +893,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 .empty { margin-top: 40px; font-size: 18px; }
 footer { margin-top: 40px; font-size: 14px; }
 footer p { margin: 0 0 4px; }
-@media (min-width: 1700px) {
+@media (min-width: 1200px) {
   body { font-size: 17px; }
   main { max-width: 3000px; padding: 32px 48px 48px; }
   .board { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 10fr); gap: 48px; min-height: 640px; }
@@ -1005,7 +1005,30 @@ footer p { margin: 0 0 4px; }
   const path = decodeURIComponent(location.pathname).replace(/^\//, '').replace(/[^/]*$/, 'playlist-data/page-changes.json').replaceAll('/', '\\');
   const mine = async file => { try { return JSON.parse(await (await file.getFile()).text()).app === 'plex-balancer'; } catch { return false; } };
   const KINDS = ['changes', 'shows', 'movies', 'starwars'];
-  let file, queue = Promise.resolve();
+  // Opened from the network, the page saves through page_server.py instead of the browser's file access.
+  const online = location.protocol.startsWith('http');
+  const remote = () => {
+    const url = 'playlist-data/page-changes.json';
+    let version = '', ahead = 0;
+    return {
+      // The server's clock, so that devices with a wrong one still agree on the order.
+      now: () => Date.now() + ahead,
+      queryPermission: async () => 'granted',
+      requestPermission: async () => 'granted',
+      getFile: async () => {
+        const answer = await fetch(url, { cache: 'no-store' });
+        if (!answer.ok) throw answer;
+        version = answer.headers.get('ETag');
+        ahead = +answer.headers.get('X-Now') - Date.now();
+        return answer;
+      },
+      send: async text => {
+        const answer = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': version }, body: text });
+        if (!answer.ok) throw answer;
+      }
+    };
+  };
+  let file = online ? remote() : undefined, queue = Promise.resolve();
   const unsaved = document.getElementById('unsaved'), why = unsaved.querySelector('span'), saveNow = unsaved.querySelector('button');
   const stores = {
     changes: { read, cutoff: edit.dataset.synced, write: list => { localStorage.setItem('plex-balancer-changes', JSON.stringify(list)); show(); } },
@@ -1020,6 +1043,7 @@ footer p { margin: 0 0 4px; }
     return [...all.values()];
   };
   const writeFile = async text => {
+    if (online) return file.send(text);
     const out = await file.createWritable();
     await out.write(text);
     await out.close();
@@ -1035,7 +1059,7 @@ footer p { margin: 0 0 4px; }
       if (!store) { next[kind] = theirs; continue; }
       const fresh = theirs.filter(e => e.at > store.cutoff), known = new Set([...base[kind] || [], ...fresh.map(key)]);
       // New answers get their time here, so one that waited unsaved is not skipped.
-      let at = Math.max(Date.now(), ...[store.cutoff, ...fresh.map(e => e.at)].map(t => (Date.parse(t) || 0) + 1));
+      let at = Math.max(online ? file.now() : Date.now(), ...[store.cutoff, ...fresh.map(e => e.at)].map(t => (Date.parse(t) || 0) + 1));
       const mine = store.read().map(e => known.has(key(e)) ? e : { ...e, at: new Date(at++).toISOString() });
       if (!same(mine, store.read())) store.write(mine);
       sent[kind] = mine.map(key);
@@ -1054,10 +1078,21 @@ footer p { margin: 0 0 4px; }
   const save = async () => {
     try {
       if (!file || await file.requestPermission({ mode: 'readwrite' }) !== 'granted') throw 0;
-      await exchange();
+      for (let tries = 1; ; tries++) {
+        try { await exchange(); break; }
+        // 412: another device saved in between, so merge with what it wrote.
+        catch (error) { if (!online || error.status !== 412 || tries >= 5) throw error; }
+      }
       unsaved.hidden = true;
     }
     catch {
+      if (online) {
+        why.textContent = 'Not saved yet: the computer with the library did not accept it. It may be off.';
+        saveNow.hidden = false;
+        saveNow.textContent = 'Try again';
+        unsaved.hidden = false;
+        return;
+      }
       const can = !!window.showOpenFilePicker;
       why.textContent = !can ? 'Not saved: this needs Chrome or Edge.'
         : file ? 'Not saved: the browser needs your permission to write page-changes.json.'
@@ -1181,10 +1216,30 @@ footer p { margin: 0 0 4px; }
   plexStarWars.start(() => { queue = queue.then(save); });
   // Bring in what another window changed, and offer again what never reached the file.
   store(files => files.get('changes')).catch(() => {}).then(async found => {
-    file = found;
+    file = file || found;
     const waiting = KINDS.some(kind => stores[kind] && stores[kind].read().length);
     if (waiting || file && await file.queryPermission({ mode: 'readwrite' }) === 'granted') queue = queue.then(save);
   });
+})();
+// From 1200px on, the page is scaled so that every area fits one screen: larger on a 4K screen, smaller
+// on a laptop. It needs 1700px of its own for the wide layout, and below 70% it would be hard to read.
+(() => {
+  const main = document.querySelector('main'), root = document.documentElement;
+  const fit = () => {
+    if (innerWidth < 1200) { main.style.zoom = ''; root.style.removeProperty('--screen'); return; }
+    const LEAST = 0.7;
+    let zoom = innerWidth >= 3000 ? 1.4 : Math.max(LEAST, Math.min(1, innerWidth / 1700));
+    for (let tries = 0; tries < 6; tries++) {
+      main.style.zoom = zoom;
+      root.style.setProperty('--screen', innerHeight / zoom + 'px');
+      const tallest = Math.max(...[...document.querySelectorAll('.first, main > .area')].map(area => area.offsetHeight)) + 32;
+      if (tallest * zoom <= innerHeight + 2 || zoom === LEAST) break;
+      zoom = Math.max(LEAST, innerHeight / tallest);
+    }
+  };
+  let wait;
+  addEventListener('resize', () => { clearTimeout(wait); wait = setTimeout(fit, 150); });
+  fit();
 })();
 '@
     $text = @"
