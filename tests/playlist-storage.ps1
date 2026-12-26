@@ -45,7 +45,7 @@ try {
     $films = @(1..6 | ForEach-Object { [pscustomobject]@{ Title = "Film $_"; Id = "tmdb://$_"; Query = "Film $_"; Matched = $true; ReleaseDate = "20$($_)1-05-06"; Note = "Film $_"; Runtime = 60; Genres = 'Drama, Comedy'; Rating = [pscustomobject]@{ Imdb = '7.0' } } })
     Write-PlaylistDownloadList -Path $page -Drives $drives -Storage $s -Movies ([pscustomobject]@{ Missing = $films; Unreleased = 0 }) -DownloadItems @([pscustomobject]@{ Show = 'S'; Season = 1; Episode = 1; AirDate = '' })
     $text = [IO.File]::ReadAllText($page)
-    Assert-Equal 'the dashboard has all its panels' (@([regex]::Matches($text, 'data-panel="(\w+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') 'drives|watched|days|recent'
+    Assert-Equal 'the dashboard has all its panels' (@([regex]::Matches($text, 'data-panel="(\w+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') 'drives|watched|recent'
     Assert-True 'names are escaped' ($text.Contains('Seen &lt;Film&gt;') -and -not $text.Contains('Seen <Film>'))
     Assert-True 'moves say from where to where' ($text.Contains('Moved from D: to E:'))
     Assert-True 'large drives do not overflow' ($text -match 'title="56% used"' -and $text -match 'title="100% used"')

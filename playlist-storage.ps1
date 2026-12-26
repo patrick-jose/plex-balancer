@@ -260,13 +260,6 @@ function Get-PlaylistStorageSection {    # Signal is the traffic light, already 
     }
     $html += & $panel 'watched' 'Watched and still here' 'What you could delete first' $(if ($Storage.TopWatched.Count) { & $bars $Storage.TopWatched 'Watched' 'shows' { param($t) if ($t.IsShow) { "$($t.WatchedFiles) of $(& $plural $t.Files 'episode')" } else { 'Movie' } } } else { '<p class="date">Nothing watched takes up space.</p>' }; $oldest)
 
-    $most = [double](@($Storage.Days | ForEach-Object { $_.Added; $_.Removed }) | Measure-Object -Maximum).Maximum
-    $columns = -join @($Storage.Days | ForEach-Object {
-        $day = $_.Date.ToString('d MMM', $culture)
-        "<li title=`"$day`: $(Format-PlaylistSize $_.Added) added, $(Format-PlaylistSize $_.Removed) removed`"><span><i style=`"height:$(& $width $_.Added $most)%`"></i></span><span><u style=`"height:$(& $width $_.Removed $most)%`"></u></span></li>"
-    })
-    $middle = $Storage.Days[[int][math]::Floor($Storage.Days.Count / 2)]
-    $html += & $panel 'days' 'Added and removed' (($dot -f 'added', 'Added') + ($dot -f 'removed', 'Removed') + ", tallest is $(Format-PlaylistSize $most)") ("<ol class=`"days`" role=`"img`" aria-label=`"In $($Storage.Days.Count) days, $(Format-PlaylistSize $added) added and $(Format-PlaylistSize $removed) removed`">$columns</ol><p class=`"axis date`"><span>$($Storage.Days[0].Date.ToString('d MMM', $culture))</span><span>$($middle.Date.ToString('d MMM', $culture))</span><span>Today</span></p>")
     $lines = -join @($Storage.Recent | ForEach-Object {
         $what = if ($_.Kind -eq 'moved') { "Moved from $($_.From): to $($_.To):" } elseif ($_.Kind -eq 'added') { "Added on $($_.From):" } else { "Removed from $($_.From):" }
         if ($_.Files -gt 1) { $what += ", $($_.Files) files" }
@@ -329,9 +322,9 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .review-done:not([hidden]) { display: grid; align-content: center; justify-items: center; }
 
 /* Storage dashboard. */
-.is-movies, .is-added { background: var(--fill); }
+.is-movies { background: var(--fill); }
 .is-shows { background: #15a9fc; }
-.is-other, .is-removed { background: #868c96; }
+.is-other { background: #868c96; }
 .is-watched { background: var(--good); }
 .is-free { background: var(--line); }
 .key { display: inline-block; width: 10px; height: 10px; margin: 0 6px 0 14px; border-radius: 3px; }
@@ -390,28 +383,22 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .log .date { font-size: 12px; }
 .log [data-kind=added] { border-color: var(--fill); }
 .log [data-kind=moved] { border-color: #15a9fc; }
-.days { flex: 1; display: flex; gap: 3px; min-height: 130px; }
-.days li { flex: 1; display: flex; flex-direction: column; border-radius: 3px; }
-.days li:hover { background: #ffffff1a; }
-.days span { flex: 1; display: flex; }
-.days span:first-child { align-items: flex-end; border-bottom: 1px solid var(--line); }
-.days i, .days u { flex: 1; }
-.days i { border-radius: 3px 3px 0 0; background: var(--fill); }
-.days u { border-radius: 0 0 3px 3px; background: #868c96; }
 .axis { display: flex; justify-content: space-between; margin: 6px 0 0; font-size: 12px; }
 .glance .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; margin-top: 16px; }
-@media (min-width: 760px) { .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash .tiles, .dash [data-panel=forecast] { grid-column: 1 / -1; } }
+@media (min-width: 760px) { .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash .tiles, .dash [data-panel=forecast], .dash [data-panel=recent] { grid-column: 1 / -1; } }
 @media (min-width: 1100px) {
   .dash { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto minmax(min-content, 1.15fr) minmax(230px, 1fr); }
-  .dash [data-panel=forecast] { grid-column: span 2; }
+  .dash [data-panel=forecast], .dash [data-panel=watched] { grid-column: span 2; }
+  .dash [data-panel=recent] { grid-column: auto; }
   .dash .tiles { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)); }
   .dash .tile, .dash .light { padding: 12px 18px; }
   .dash .tile .date { font-size: 14px; }
   .dash .tile strong { font-size: 28px; }
   /* As tall as the screen leaves them: these lists scroll by themselves. */
   .dash .bars, .dash .log { contain: size; }
-  .dash [data-panel=watched] .bars:first-of-type:not(:last-child) { contain: none; }
-  .dash [data-panel=watched] .bars:last-child { min-height: 60px; }
+  /* What was watched and what waits the longest stand side by side. */
+  .dash [data-panel=watched] { display: grid; grid-template-rows: auto minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); column-gap: 32px; }
+  .dash .more-space { margin-top: 0; }
   .first header { grid-template-columns: 1fr auto 1fr; align-items: center; justify-items: start; gap: 2px 24px; text-align: left; }
   .first header h1 { font-size: 34px; }
   .first header nav { grid-column: 3; grid-row: 1 / span 2; justify-self: end; justify-content: flex-end; margin: 0; }
