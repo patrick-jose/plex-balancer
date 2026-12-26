@@ -14,11 +14,13 @@ with tempfile.TemporaryDirectory() as data:
     justwatch_sync.PAGES_END = 150
     def ask(operation, query, variables):
         if operation == 'GetPopularTitles':
-            if broken.get('popular'): raise RuntimeError('no popular titles today')
+            home = 'productionCountries' in variables['filter']
+            assert not home or variables['filter']['productionCountries'] == ['BR']
+            if broken.get('popular') and not home: raise RuntimeError('no popular titles today')
             kind, start = variables['filter']['objectTypes'][0], int(variables['after'] or 0)
             def node(n):
                 own = {1: {'watchlistEntryV2': {'createdAt': 'x'}}, 2: {'dislikelistEntry': {'createdAt': 'x'}}, 3: {'seenlistEntry': {'createdAt': 'x'}} if kind == 'MOVIE' else {'seenState': {'seenEpisodeCount': 4}}}
-                return {'node': {'id': f"{'tm' if kind == 'MOVIE' else 'ts'}{9000 + n}", 'content': {'title': f'Hit {n}'}, **own.get(n, {})}}
+                return {'node': {'id': f"{'tm' if kind == 'MOVIE' else 'ts'}{9000 + n}", 'content': {'title': f'Hit {n}', 'productionCountries': ['BR', 'US'] if n == 5 else ['BR']}, **own.get(n, {})}}
             return {'popularTitles': {'pageInfo': {'endCursor': str(start + 100), 'hasNextPage': True}, 'edges': [node(n) for n in range(start + 1, start + 101)]}}
         if operation == 'GetTitleListV2':
             years = variables['filter'].get('releaseYear')
@@ -26,7 +28,7 @@ with tempfile.TemporaryDirectory() as data:
             assert variables['filter']['objectTypes'] == ['MOVIE'] and start <= justwatch_sync.PAGES_END
             end = start + variables['first']
             return {'titleListV2': {'totalCount': len(rows), 'pageInfo': {'endCursor': str(end), 'hasNextPage': end < len(rows)},
-                                    'edges': [{'node': {'id': i, 'content': {'title': 'Film ' + i, 'originalReleaseYear': films[i]}}} for i in rows[start:end]]}}
+                                    'edges': [{'node': {'id': i, 'seenlistEntry': {'createdAt': 'x'} if i == 'tm9' else None, 'content': {'title': 'Film ' + i, 'originalReleaseYear': films[i]}}} for i in rows[start:end]]}}
         if operation == 'GetTVShowTracking':
             rows, start = sorted(account), int(variables['cursor'] or 0)
             edges = [{'node': {'id': i, 'watchlistEntryV2': None, 'tvShowTrackingEntry': {'createdAt': 'x'}, 'content': {'title': 'S\u00e9rie ' + i, 'externalIds': None}}} for i in rows[start:start + 20]]
@@ -55,6 +57,9 @@ with tempfile.TemporaryDirectory() as data:
     result['copies'] = code == 0 and len(load('justwatch.json')['shows']) == 60 and not sent and load('justwatch.json')['shows'][0]['title'].startswith('S\u00e9rie')
     result['films'] = len(load('justwatch-movies.json')['movies']) == 240 and 'movies' in out
     result['popular'] = all([t['id'] for t in load(f'justwatch-popular-{kind}.json')[kind]] == [f'{p}{9000 + n}' for n in range(4, 301)] for kind, p in (('shows', 'ts'), ('movies', 'tm')))
+    brazil = {kind: load(f'justwatch-brazil-{kind}.json')[kind] for kind in ('shows', 'movies')}
+    result['brazil'] = all(len(found) == 497 and [t['id'][2:] for t in found if t['shared']] == ['9005'] for found in brazil.values())
+    result['seen'] = [m['id'] for m in load('justwatch-movies.json')['movies'] if m['seen']] == ['tm9'] and not any(s['seen'] for s in load('justwatch.json')['shows'])
     result['interval'] = run() == (0, '')
     broken['popular'] = True
     before = load('justwatch-popular-shows.json')

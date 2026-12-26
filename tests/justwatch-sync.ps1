@@ -6,6 +6,8 @@ $checks = & $python -B (Join-Path $PSScriptRoot '_justwatch_sync_checks.py') | C
 Assert-True 'the JustWatch list is copied without changing it' $checks.copies
 Assert-True 'with nothing to remove it asks about once a day' $checks.interval
 Assert-True 'popular titles are saved in order, without the known ones' $checks.popular
+Assert-True 'Brazilian titles are saved, and those made with other countries marked' $checks.brazil
+Assert-True 'titles already seen on JustWatch are marked in both lists' $checks.seen
 Assert-True 'without the popular titles the sync still works' $checks.popular_fails
 Assert-True 'a preview removes nothing' $checks.preview
 Assert-True 'a removal the list does not confirm is an error' $checks.unconfirmed

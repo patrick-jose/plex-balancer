@@ -656,10 +656,14 @@ try {
         try { foreach ($line in @(& (Join-Path $PSScriptRoot 'justwatch-import.ps1') -DataDirectory $script:PlaylistData -IfNewer)) { Write-Host $line } }
         catch { Write-Warning "The new JustWatch list was not read: $($_.Exception.Message)" }
         try {
-            $review = Get-PlaylistReview -ListPath (Join-Path $script:PlaylistData 'justwatch.json') -StatePath (Join-Path $script:PlaylistData 'review.json') -ChangesPath (Join-Path $script:PlaylistData 'page-changes.json') -Shows $shows `
-                -PopularPath (Join-Path $script:PlaylistData 'justwatch-popular-shows.json') -SkipIds @(& $noteIds 'series-tmdb.json')
+            # One watched episode is enough for a show to count as watched.
+            $watchedShowKeys = @($watchedSources | ForEach-Object { [string](Get-PlaylistProp $_ 'ShowKey' '') } | Where-Object { $_ } | Select-Object -Unique)
+            $watchedShowIds = @($shows | Where-Object { $_.Watched -or [string]$_.Key -in $watchedShowKeys } | ForEach-Object Ids | Where-Object { $_ -like 'tmdb://*' } | Select-Object -Unique)
+            $review = Get-PlaylistReview -ListPath (Join-Path $script:PlaylistData 'justwatch.json') -StatePath (Join-Path $script:PlaylistData 'review.json') -ChangesPath (Join-Path $script:PlaylistData 'page-changes.json') -Shows $shows -WatchedIds $watchedShowIds `
+                -PopularPath (Join-Path $script:PlaylistData 'justwatch-popular-shows.json') -BrazilPath (Join-Path $script:PlaylistData 'justwatch-brazil-shows.json') -SkipIds @(& $noteIds 'series-tmdb.json')
             if ($review) {
                 if ($review.Failed) { Write-Warning "TMDb could not be reached for $($review.Failed) show(s) of the daily review; retrying next run." }
+                if ($review.SeenFailure) { Write-Warning $review.SeenFailure }
                 $reviewFailure = Add-PlaylistRatings -Shows $review.Items -CachePath (Join-Path $script:PlaylistData 'ratings.json') -ApiKey ([string](Get-PlaylistProp $script:PlaylistCfg 'omdbApiKey' ''))
                 if ($reviewFailure) { Write-Warning $reviewFailure }
             }
@@ -669,9 +673,10 @@ try {
         try {
             $movieReview = Get-PlaylistReview -Kind movies -ListPath (Join-Path $script:PlaylistData 'justwatch-movies.json') -StatePath (Join-Path $script:PlaylistData 'review-movies.json') -ChangesPath (Join-Path $script:PlaylistData 'page-changes.json') `
                 -Shows @($library | Where-Object Type -eq 'movie') -WatchedIds $watchedMovieIds `
-                -PopularPath (Join-Path $script:PlaylistData 'justwatch-popular-movies.json') -SkipIds @(& $noteIds 'filmes-tmdb.json')
+                -PopularPath (Join-Path $script:PlaylistData 'justwatch-popular-movies.json') -BrazilPath (Join-Path $script:PlaylistData 'justwatch-brazil-movies.json') -SkipIds @(& $noteIds 'filmes-tmdb.json')
             if ($movieReview) {
                 if ($movieReview.Failed) { Write-Warning "TMDb could not be reached for $($movieReview.Failed) movie(s) of the daily review; retrying next run." }
+                if ($movieReview.SeenFailure) { Write-Warning $movieReview.SeenFailure }
                 $movieReviewFailure = Add-PlaylistRatings -Movies $movieReview.Items -CachePath (Join-Path $script:PlaylistData 'ratings.json') -ApiKey ([string](Get-PlaylistProp $script:PlaylistCfg 'omdbApiKey' ''))
                 if ($movieReviewFailure) { Write-Warning $movieReviewFailure }
             }

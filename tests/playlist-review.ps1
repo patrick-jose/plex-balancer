@@ -18,6 +18,16 @@ try {
             seasons = @([pscustomobject]@{ season_number = 1; air_date = '2019-01-01' }); next_episode_to_air = $null; number_of_episodes = 10; episode_run_time = @(60); original_language = 'en'; overview = 'A </script><b>plot</b>'
             poster_path = '/p.jpg'; external_ids = [pscustomobject]@{ imdb_id = "tt$id" } }
     }
+    # The Plex account: ids in Viewed were watched, on this server or elsewhere.
+    $script:Viewed = @{}; $script:AccountDown = $false; $script:AccountAsked = 0
+    function Invoke-PlaylistPlexAccount {
+        param([string]$Path, [string]$Site)
+        $script:AccountAsked++
+        if ($script:AccountDown) { throw 'The Plex account did not answer.' }
+        if ($Site -eq 'metadata') { return [xml]"<MediaContainer><Video guid='plex://x/$(if ($Path -like '*type=1&*') { 'm' } else { 's' })$([regex]::Match($Path, '\d+$').Value)'/></MediaContainer>" }
+        $id = $Path.Split('/')[0]; $field = if ($id[0] -eq 'm') { 'viewCount' } else { 'viewedLeafCount' }
+        return [xml]"<MediaContainer><UserState $field='$([int][bool]$script:Viewed[$id])'/></MediaContainer>"
+    }
     $listPath = Join-Path $tmp 'justwatch.json'; $statePath = Join-Path $tmp 'review.json'; $changesPath = Join-Path $tmp 'page-changes.json'
     $export = Join-Path $tmp 'export.json'
     $save = {
@@ -104,12 +114,12 @@ try {
     [IO.File]::WriteAllText($filmList, (ConvertTo-Json -InputObject ([ordered]@{ app = 'plex-balancer-justwatch'; total = 6; movies = @(1..6 | ForEach-Object { [ordered]@{ id = "tm$_"; title = "Film $_"; year = 2011; path = "/br/filme/f-$_"; tmdbId = "$_"; imdbId = '' } }) }) -Depth 5))
     [IO.File]::WriteAllText($changesPath, (ConvertTo-Json -InputObject ([ordered]@{ app = 'plex-balancer'; changes = @(); shows = @((& $event 50 $ids[3] 'remove')); movies = @((& $event 1 'tm5' 'keep' $true), (& $event 2 'tm6' 'remove')) }) -Depth 5))
     $films = Get-PlaylistReview -Kind movies -ListPath $filmList -StatePath $filmState -ChangesPath $changesPath -Shows @([pscustomobject]@{ Ids = @('tmdb://2') }) -WatchedIds @('tmdb://3')
-    Assert-True 'movies have their own list and answers' ($films.Items.Count -eq 4 -and $films.Left -eq 4 -and $films.Kept[0].Id -eq 'tm5' -and $films.Removed[0].Id -eq 'tm6' -and [IO.File]::ReadAllText($statePath) -ceq $before)
+    Assert-True 'movies have their own list and answers' ($films.Items.Count -eq 3 -and $films.Left -eq 3 -and $films.Kept[0].Id -eq 'tm5' -and $films.Removed[0].Id -eq 'tm6' -and [IO.File]::ReadAllText($statePath) -ceq $before)
     Write-PlaylistDownloadList -Path $page -Review $r -MovieReview $films -Movies ([pscustomobject]@{ Missing = @([pscustomobject]@{ Title = 'Film 4'; Id = 'tmdb://4'; Query = 'Film 4'; Matched = $true; ReleaseDate = '2011-05-06'; Note = 'Film 4' }); Unreleased = 0 })
     $filmText = [IO.File]::ReadAllText($page)
     Assert-True 'both reviews share one area, with tabs' (([regex]::Matches($filmText, 'class="area" id="area-review"')).Count -eq 1 -and $filmText.Contains('id="review-tabs"') -and $filmText.Contains('<section id="review" ') -and $filmText.Contains('<section id="movie-review" '))
     Assert-True 'a movie shows its year, length and people' ($filmText.Contains('2h05') -and $filmText.Contains('Directed by Ana, with Bia, Caio') -and $filmText.Contains('Film &lt;2&gt;') -and $filmText.Contains('Out 2999-01-02'))
-    Assert-True 'movies in Plex, watched or already listed say so' ($filmText.Contains('Already in your Plex library') -and $filmText.Contains('You watched it on Plex') -and $filmText.Contains('Already in your download list') -and ([regex]::Matches($filmText, ' data-known')).Count -eq 3)
+    Assert-True 'movies in Plex or already listed say so, a watched one is not shown' ($filmText.Contains('Already in your Plex library') -and -not $filmText.Contains('data-review="tm3"') -and $filmText.Contains('Already in your download list') -and ([regex]::Matches($filmText, ' data-known')).Count -eq 2)
     Assert-True 'the script to paste by hand stays with the shows' (([regex]::Matches($filmText, 'id="(movie-)?review-copy"')).Count -eq 1)
     # A failing sync says so above the card, with the next try, on both tabs.
     Assert-True 'a healthy sync shows no warning' (-not $synced.Contains('class="sync-warning"') -and $synced.Contains('it tries again about 4 hours later'))
@@ -137,7 +147,7 @@ try {
     $mixed = { param($Size = 3) Get-PlaylistReview -Kind movies -ListPath $filmList -StatePath $hitState -ChangesPath $changesPath -PopularPath $hits -PopularPool $Size -PopularPerRun $Size -Shows @([pscustomobject]@{ Ids = @('tmdb://101') }) -WatchedIds @('tmdb://102') -SkipIds @('103') }
     & $popular @(6, 101, 102, 103, 104, 105, 106, 107)
     $h = & $mixed
-    $extras = @($h.Items | Where-Object Popular)
+    $extras = @($h.Items | Where-Object Outside)
     Assert-True 'popular titles join the own ones' ($h.Items.Count -eq 9 -and $extras.Count -eq 3 -and $h.Left -eq 9)
     Assert-True 'known, owned, watched and noted titles are not suggested' (-not @($extras | Where-Object { $_.Id -notin 'tm104', 'tm105', 'tm106', 'tm107' }).Count)
     Write-PlaylistDownloadList -Path $page -MovieReview $h
@@ -145,7 +155,7 @@ try {
     & $popular @(104..107)
     [IO.File]::WriteAllText($changesPath, (ConvertTo-Json -InputObject ([ordered]@{ movies = @([ordered]@{ at = '2026-01-01T10:00:01.000Z'; id = $extras[0].Id; title = 'Hit'; choice = 'remove'; next = $false }, [ordered]@{ at = '2026-01-01T10:00:02.000Z'; id = $extras[1].Id; title = 'Hit'; choice = 'keep'; next = $false }, [ordered]@{ at = '2026-01-01T10:00:03.000Z'; id = $extras[2].Id; title = 'Hit'; choice = 'later'; next = $false }) }) -Depth 5))
     $h = & $mixed 10
-    Assert-True 'an answered popular title is not suggested again' (@($h.Items | Where-Object Popular).Count -eq 2 -and @($h.Items | Where-Object { $_.Id -eq $extras[0].Id -or $_.Id -eq $extras[1].Id }).Count -eq 0)
+    Assert-True 'an answered popular title is not suggested again' (@($h.Items | Where-Object Outside).Count -eq 2 -and @($h.Items | Where-Object { $_.Id -eq $extras[0].Id -or $_.Id -eq $extras[1].Id }).Count -eq 0)
     Assert-True 'a popular title does not wait to leave JustWatch' ($h.Removed.Count -eq 0 -and $h.Kept.Count -eq 1)
     # justwatch_sync.py has already taken tm50 off the list when its answer is stored.
     & $popular @(50, 104)
@@ -155,6 +165,45 @@ try {
     [IO.File]::WriteAllText($hits, '{broken')
     Assert-True 'a damaged popular list costs nothing' ((& $mixed 10).Items.Count -ge 6)
     & $answer @()
+
+    # Brazilian titles come from their own list; films made with other countries must be in Portuguese.
+    function Get-PlaylistMetadata {
+        param([string]$Path)
+        $id = [int]([regex]::Match($Path, '^movie/(\d+)').Groups[1].Value)
+        [pscustomobject]@{ title = "Film $id"; original_title = "Film $id"; original_language = $(if ($id -eq 203) { 'en' } else { 'pt' }); release_date = '2011-05-06'; runtime = 90; imdb_id = "tt$id" }
+    }
+    $homeList = Join-Path $tmp 'justwatch-brazil-movies.json'; $homeState = Join-Path $tmp 'review-home.json'
+    $film = { param($Id, $Shared = $false) [ordered]@{ id = "tm$Id"; title = "Film $Id"; year = 2011; path = "/br/filme/f-$Id"; tmdbId = "$Id"; imdbId = ''; shared = $Shared } }
+    [IO.File]::WriteAllText($homeList, (ConvertTo-Json -InputObject ([ordered]@{ movies = @((& $film 1), (& $film 201), (& $film 202 $true), (& $film 203 $true), (& $film 204), (& $film 205)) }) -Depth 5))
+    & $popular @(201, 301, 302)
+    $script:Viewed = @{ m204 = $true; m301 = $true; m2 = $true }
+    $mix = { Get-PlaylistReview -Kind movies -ListPath $filmList -StatePath $homeState -ChangesPath $changesPath -PopularPath $hits -BrazilPath $homeList -WatchedIds @('tmdb://205') -Shows @([pscustomobject]@{ Ids = @('tmdb://3'); Watched = $true }) }
+    $b = & $mix
+    Assert-Equal 'Brazilian titles join, without the foreign, watched and listed ones' (@($b.Items | Where-Object Brazil | ForEach-Object Id | Sort-Object) -join ' ') 'tm201 tm202'
+    Assert-Equal 'a watched popular title is not shown, and one in both lists counts once' (@($b.Items | Where-Object { $_.Outside -and -not $_.Brazil } | ForEach-Object Id) -join ' ') 'tm302'
+    Assert-Equal 'watched titles of the own list are not shown, in the library or elsewhere' (@($b.Items | Where-Object { -not $_.Outside } | ForEach-Object Id | Sort-Object) -join ' ') 'tm1 tm4 tm5 tm6'
+    Assert-Equal 'watched titles are not counted as left' $b.Left 7
+    $script:AccountAsked = 0
+    Assert-True 'watched titles stay away, and the account is asked about each title once a day' ((& $mix).Items.Count -eq 7 -and $script:AccountAsked -eq 0)
+    Write-PlaylistDownloadList -Path $page -MovieReview $b
+    $homeText = [IO.File]::ReadAllText($page)
+    Assert-True 'the page marks Brazilian cards for its script only' (([regex]::Matches($homeText, '<li class="cand"[^>]* data-brazil')).Count -eq 2 -and ([regex]::Matches($homeText, '<li class="cand"[^>]* data-popular')).Count -eq 1)
+    # Watched after it was prepared: found by the next daily check, even without the local library.
+    $script:Viewed['m302'] = $true
+    $aged = [IO.File]::ReadAllText($homeState) | ConvertFrom-Json
+    foreach ($entry in $aged.Pool) { $entry.Checked = (Get-Date).AddDays(-2).ToString('o') }
+    [IO.File]::WriteAllText($homeState, (ConvertTo-Json -InputObject $aged -Depth 30))
+    Assert-True 'a title watched meanwhile leaves the review' ('tm302' -notin (& $mix).Items.Id)
+    # JustWatch's own seen mark.
+    $marked = [IO.File]::ReadAllText($filmList) | ConvertFrom-Json
+    $marked.movies[3] | Add-Member -NotePropertyName seen -NotePropertyValue $true
+    [IO.File]::WriteAllText($filmList, (ConvertTo-Json -InputObject $marked -Depth 5))
+    Assert-True 'a title marked seen on JustWatch leaves the review' ('tm4' -notin (& $mix).Items.Id)
+    Remove-Item -LiteralPath $homeState; $script:AccountDown = $true
+    $b = & $mix
+    Assert-True 'without the Plex account nothing unchecked is shown' ($b.Items.Count -eq 0 -and $b.SeenFailure -like '*did not answer*')
+    $script:AccountDown = $false
+    Assert-True 'they appear once it answers' ((& $mix).Items.Count -gt 0)
 
     $import = Join-Path $script:TestRoot 'justwatch-import.ps1'
     $left = @(1..60 | Where-Object { "ts$_" -ne $ids[1] -and "ts$_" -ne $ids[0] })

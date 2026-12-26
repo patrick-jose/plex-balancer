@@ -484,21 +484,32 @@ so on); a type repeats only when the list has no other left. `keep_sync.py` copi
 `series-added.json`; without them the scores alone decide.
 
 **Daily review** goes through the shows of the JustWatch list "haven't started" (890 at first), one
-random title at a time and 20 a day, to keep or remove each; **Continue reviewing** goes on with 20
+random title at a time and 30 a day, to keep or remove each; **Continue reviewing** goes on with 30
 more. "Not sure" brings a show back after
 all others; "Consider next" keeps it and adds it to the shows to consider, without changing the
 Keep note. Answers travel in `page-changes.json` and are kept for good in `review.json`. Each run
 prepares up to 30 more shows, 90 at most, so TMDb and OMDb are asked about few shows at a time.
 
-Of every 20, 15 come from that list and 5, at random places, from the most popular titles on
-JustWatch in Brazil (`justwatch.com/br/series` and `/br/filmes`). The page does not say which. They
-are drawn from the 100 most popular ones still open, out of the top 300, and leave out anything on
+Of every 30, at random places, 20 come from that list, 5 are Brazilian and 5 come from the most popular
+titles on JustWatch in Brazil (`justwatch.com/br/series` and `/br/filmes`). The page does not say which.
+The popular ones are drawn from the 100 most popular ones still open, out of the top 300, and leave out anything on
 your JustWatch lists or marked seen or disliked there, in Plex, in the Keep notes, or already answered.
 `justwatch_sync.py` saves them in `justwatch-popular-shows.json` and `justwatch-popular-movies.json`.
+
+The Brazilian ones are drawn at random from the 500 most popular titles produced in Brazil, with the same
+exclusions, saved in `justwatch-brazil-shows.json` and `justwatch-brazil-movies.json`. Those made together
+with other countries count only when their original language is Portuguese (TMDb). When no title of one
+kind is ready, one from your own list takes its place.
+
+Nothing you already watched is shown, whatever its kind: watched in the Plex library, marked seen on
+JustWatch, or remembered by your Plex account, also for titles no longer on this server. One watched
+episode is enough for a show. The account is asked about each prepared title before it is first shown and
+then about once a day; while it does not answer, titles not checked yet wait.
+
 Keeping one does not add it to JustWatch. A removed title is never shown again: once it is off
 JustWatch, its answer stays in `review.json` as `gone`.
 
-The review has two tabs, **Shows** and **Movies**, each with its own 20 a day. Movies come from the
+The review has two tabs, **Shows** and **Movies**, each with its own 30 a day. Movies come from the
 JustWatch watchlist (4225 at first) and work the same way, with their own files:
 `justwatch-movies.json`, `review-movies.json` and `justwatch-movies-sync.json`. Instead of "Consider
 next" they have "Add to downloads", which adds the movie at the end of the Keep note "Filmes", like

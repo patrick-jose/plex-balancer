@@ -3,7 +3,8 @@
 # random ones a day to keep or remove; the answers arrive in page-changes.json and are kept for good
 # in review.json and review-movies.json. justwatch_sync.py removes from JustWatch what was marked.
 # A few of the most popular titles on JustWatch (justwatch-popular-*.json) are mixed in. The page does
-# not say which. An answered title never comes back: a removal finished on JustWatch stays as "gone".
+# not say which. Brazilian titles (justwatch-brazil-*.json) are mixed in the same way. What the user
+# already watched, on Plex or JustWatch, is never shown. An answered title never comes back: a removal finished on JustWatch stays as "gone".
 
 function ConvertTo-PlaylistMovieFacts {
     param($Detail)
@@ -25,31 +26,64 @@ function ConvertTo-PlaylistMovieFacts {
     }
 }
 
+function Update-PlaylistReviewSeen {
+    # Asks the user's Plex account, which also remembers titles no longer on this server, about each
+    # prepared title: at first and then daily. Watched ones are added to Seen. Returns the failure, if any.
+    param([object[]]$Pool = @(), [switch]$Movies, [hashtable]$Seen, [int]$Seconds = 200)
+    $clock = [Diagnostics.Stopwatch]::StartNew(); $limit = (Get-Date).AddHours(-20)
+    $type = if ($Movies) { 1 } else { 2 }; $count = if ($Movies) { 'viewCount' } else { 'viewedLeafCount' }
+    $due = @($Pool | Where-Object { $_.TmdbId -and (-not (Get-PlaylistProp $_ 'Checked' '') -or [datetime]$_.Checked -lt $limit) } | Sort-Object { [string](Get-PlaylistProp $_ 'Checked' '') })
+    foreach ($entry in $due) {
+        if ($clock.Elapsed.TotalSeconds -gt $Seconds) { break }
+        try {
+            $plexId = [string](Get-PlaylistProp $entry 'PlexId' '')
+            if (-not $plexId) {
+                $match = (Invoke-PlaylistPlexAccount -Site 'metadata' -Path "matches?type=$type&guid=tmdb%3A%2F%2F$($entry.TmdbId)").SelectSingleNode('/MediaContainer/*[@guid]')
+                if ($match) { $plexId = $match.GetAttribute('guid') -replace '^.*/', '' }
+            }
+            if ($plexId) {
+                $state = (Invoke-PlaylistPlexAccount "$plexId/userState").SelectSingleNode('/MediaContainer/UserState')
+                if ($state -and [int]('0' + $state.GetAttribute($count))) { $Seen[[string]$entry.Id] = $true }
+            }
+            $entry | Add-Member -NotePropertyName PlexId -NotePropertyValue $plexId -Force
+            $entry | Add-Member -NotePropertyName Checked -NotePropertyValue (Get-Date).ToString('o') -Force
+        }
+        catch { return "$($_.Exception.Message) Titles of the daily review not checked yet wait for the next run." }
+    }
+    return ''
+}
+
 function Get-PlaylistReview {
     # A small random pool is prepared here, so the page needs facts for a few shows only.
     # Shows are the library's shows, or its movies when Kind is movies: TMDb numbers them separately.
     param([string]$ListPath, [string]$StatePath, [string]$ChangesPath, [object[]]$Shows = @(), [int]$PoolSize = 90, [int]$PerRun = 30, [ValidateSet('shows', 'movies')][string]$Kind = 'shows', [string[]]$WatchedIds = @(),
         # Popular titles from another list. SkipIds are TMDb ids the user already chose elsewhere.
-        [string]$PopularPath = '', [string[]]$SkipIds = @(), [int]$PopularPool = 30, [int]$PopularPerRun = 10)
+        [string]$PopularPath = '', [string[]]$SkipIds = @(), [int]$PopularPool = 30, [int]$PopularPerRun = 10,
+        [string]$BrazilPath = '', [int]$BrazilPool = 30, [int]$BrazilPerRun = 10)
     $ofMovies = $Kind -eq 'movies'
     if (-not (Test-Path -LiteralPath $ListPath)) { return $null }
     $list = [IO.File]::ReadAllText($ListPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
     $listed = @{}; foreach ($show in @($list.$Kind)) { $listed[[string]$show.id] = $show }
-    $applied = ''; $choices = @{}; $pool = @(); $before = ''
+    $applied = ''; $choices = @{}; $pool = @(); $before = ''; $seen = @{}; $foreign = @{}
     if (Test-Path -LiteralPath $StatePath) {
         $before = [IO.File]::ReadAllText($StatePath)
         $saved = $before | ConvertFrom-Json
         $applied = [string]$saved.Applied
         foreach ($choice in @($saved.Choices | Where-Object { $_ })) { $choices[[string]$choice.Id] = $choice }
         $pool = @($saved.Pool | Where-Object { $_ })
+        foreach ($id in @(Get-PlaylistProp $saved 'Seen' @())) { $seen[[string]$id] = $true }
+        foreach ($id in @(Get-PlaylistProp $saved 'Foreign' @())) { $foreign[[string]$id] = $true }
     }
-    $popular = @()
-    if ($PopularPath -and (Test-Path -LiteralPath $PopularPath)) {
-        try { $popular = @(([IO.File]::ReadAllText($PopularPath, [Text.Encoding]::UTF8) | ConvertFrom-Json).$Kind | Where-Object { $_ -and -not $listed.ContainsKey([string]$_.id) }) } catch { }
+    $outside = {
+        param($Path)
+        if ($Path -and (Test-Path -LiteralPath $Path)) {
+            try { ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json).$Kind | Where-Object { $_ -and -not $listed.ContainsKey([string]$_.id) } } catch { }
+        }
     }
-    # Prepared popular titles carry their own Show, since they may leave the popular list meanwhile.
+    $popular = @(& $outside $PopularPath); $brazil = @(& $outside $BrazilPath)
+    # Prepared titles from outside the list carry their own Show, since they may leave that other list meanwhile.
     $titles = @{}
-    foreach ($show in $popular) { $titles[[string]$show.id] = $show }
+    foreach ($show in $popular + $brazil) { $titles[[string]$show.id] = $show }
     foreach ($entry in $pool) { $show = Get-PlaylistProp $entry 'Show'; if ($show) { $titles[[string]$entry.Id] = $show } }
     foreach ($id in $listed.Keys) { $titles[$id] = $listed[$id] }
 
@@ -81,30 +115,40 @@ function Get-PlaylistReview {
     foreach ($id in @($choices.Keys)) { if ($choices[$id].Choice -eq 'remove' -and -not $listed.ContainsKey($id)) { $choices[$id].Choice = 'gone' } }
 
     $decided = { param($Id) $choices.ContainsKey($Id) -and $choices[$Id].Choice -ne 'later' }
-    # A popular title must be new to the user: not listed, answered, owned, watched or chosen under any other id.
+    # A title from outside the list must be new to the user: not listed, answered, owned, watched or chosen under any other id.
     $ownedIds = @($Shows | ForEach-Object Ids)
     $taken = @{}
     foreach ($id in @($SkipIds) + @($listed.Values | ForEach-Object tmdbId) + @($choices.Values | Where-Object Choice -ne 'later' | ForEach-Object TmdbId)) { if ($id) { $taken[[string]$id] = $true } }
     foreach ($id in @($ownedIds) + @($WatchedIds)) { if ($id -like 'tmdb://*') { $taken[$id.Substring(7)] = $true } }
     $popular = @($popular | Where-Object { -not $_.tmdbId -or -not $taken.ContainsKey([string]$_.tmdbId) })
-    $pool = @($pool | Where-Object { -not (& $decided ([string]$_.Id)) -and ($listed.ContainsKey([string]$_.Id) -or ((Get-PlaylistProp $_ 'Show') -and -not $taken.ContainsKey([string]$_.TmdbId))) })
+    $brazil = @($brazil | Where-Object { -not $foreign.ContainsKey([string]$_.id) -and (-not $_.tmdbId -or -not $taken.ContainsKey([string]$_.tmdbId)) })
+    # Watched here, on JustWatch or, once asked below, anywhere else with the same Plex account.
+    $watched = @{}; foreach ($id in @($WatchedIds) + @($Shows | Where-Object { Get-PlaylistProp $_ 'Watched' $false } | ForEach-Object Ids)) { if ($id) { $watched[[string]$id] = $true } }
+    $hidden = @{}; foreach ($id in $seen.Keys) { $hidden[$id] = $true }
+    foreach ($id in $listed.Keys) { if ((Get-PlaylistProp $listed[$id] 'seen' $false) -or $watched["tmdb://$($listed[$id].tmdbId)"]) { $hidden[$id] = $true } }
+    foreach ($entry in $pool) { if ($entry.TmdbId -and $watched["tmdb://$($entry.TmdbId)"]) { $hidden[[string]$entry.Id] = $true } }
+    $pool = @($pool | Where-Object { -not $hidden[[string]$_.Id] -and -not (& $decided ([string]$_.Id)) -and ($listed.ContainsKey([string]$_.Id) -or ((Get-PlaylistProp $_ 'Show') -and -not $taken.ContainsKey([string]$_.TmdbId))) })
     $inPool = @{}; foreach ($entry in $pool) { $inPool[[string]$entry.Id] = $true }
-    $ready = @($pool | Where-Object { -not $listed.ContainsKey([string]$_.Id) }).Count
-    $new = @()
+    $others = @($pool | Where-Object { -not $listed.ContainsKey([string]$_.Id) })
+    $readyBrazil = @($others | Where-Object { Get-PlaylistProp $_ 'Brazil' $false }).Count; $ready = $others.Count - $readyBrazil
+    $new = @(); $drawn = @{}; $fromBrazil = @{}
     foreach ($source in @(
-            @{ Ids = @($listed.Keys); Want = [math]::Min($PerRun, $PoolSize - ($pool.Count - $ready)); Among = [int]::MaxValue },
+            @{ Ids = @($listed.Keys); Want = [math]::Min($PerRun, $PoolSize - ($pool.Count - $others.Count)); Among = [int]::MaxValue },
+            # Before the popular ones, since a title can be in both lists.
+            @{ Ids = @($brazil | ForEach-Object { [string]$_.id }); Want = [math]::Min($BrazilPerRun, $BrazilPool - $readyBrazil); Among = [int]::MaxValue; Brazil = $true },
             # Random too, but among the 100 most popular ones still open.
             @{ Ids = @($popular | ForEach-Object { [string]$_.id }); Want = [math]::Min($PopularPerRun, $PopularPool - $ready); Among = 100 })) {
         $want = $source.Want; $picked = @()
         if ($want -le 0) { continue }
-        $open = @($source.Ids | Where-Object { -not $inPool[$_] -and -not $choices.ContainsKey($_) } | Select-Object -First $source.Among)
+        $open = @($source.Ids | Where-Object { -not $inPool[$_] -and -not $drawn[$_] -and -not $hidden[$_] -and -not $choices.ContainsKey($_) } | Select-Object -First $source.Among)
         if ($open.Count) { $picked = @($open | Get-Random -Count ([math]::Min($want, $open.Count))) }
         # "Not sure" comes back only after everything else, and never on the same day.
         if ($picked.Count -lt $want) {
             $limit = (Get-Date).ToUniversalTime().AddDays(-1).ToString('yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
             $again = @{}; foreach ($id in $source.Ids) { $again[$id] = $true }
-            $picked += @($choices.Values | Where-Object { $_.Choice -eq 'later' -and $again[$_.Id] -and -not $inPool[$_.Id] -and [string]::CompareOrdinal($_.At, $limit) -lt 0 } | Sort-Object At | Select-Object -First ($want - $picked.Count) | ForEach-Object Id)
+            $picked += @($choices.Values | Where-Object { $_.Choice -eq 'later' -and $again[$_.Id] -and -not $inPool[$_.Id] -and -not $drawn[$_.Id] -and -not $hidden[$_.Id] -and [string]::CompareOrdinal($_.At, $limit) -lt 0 } | Sort-Object At | Select-Object -First ($want - $picked.Count) | ForEach-Object Id)
         }
+        foreach ($id in $picked) { $drawn[$id] = $true; if ($source.Brazil) { $fromBrazil[$id] = $true } }
         $new += $picked
     }
     $stale = @($pool | Where-Object { [datetime]$_.At -lt (Get-Date).AddDays(-7) } | Select-Object -First $PerRun | ForEach-Object Id)
@@ -115,27 +159,43 @@ function Get-PlaylistReview {
         $show = $titles[$id]
         $entry = [pscustomobject]@{ Id = $id; TmdbId = [string]$show.tmdbId; Guess = $false; Facts = $null; At = (Get-Date).ToString('o') }
         if (-not $listed.ContainsKey($id)) { $entry | Add-Member -NotePropertyName Show -NotePropertyValue $show }
+        if ($fromBrazil[$id]) { $entry | Add-Member -NotePropertyName Brazil -NotePropertyValue $true }
+        if ($inPool[$id]) {
+            $old = @($pool | Where-Object { $_.Id -eq $id })[0]
+            foreach ($name in 'Brazil', 'PlexId', 'Checked') { $value = Get-PlaylistProp $old $name; if ($value) { $entry | Add-Member -NotePropertyName $name -NotePropertyValue $value } }
+        }
+        # Made with other countries: Brazilian only if it is in Portuguese, which TMDb knows.
+        $doubt = $fromBrazil[$id] -and (Get-PlaylistProp $show 'shared' $false); $language = ''
         try {
             if (-not $entry.TmdbId) {
                 $text = "$($show.title) $(if ($show.year) { $show.year })".Trim()
                 $entry.TmdbId = [string]$(if ($ofMovies) { Find-PlaylistWantedMovie $text } else { (Find-PlaylistWantedShow $text).Id }); $entry.Guess = [bool]$entry.TmdbId
             }
-            if ($entry.TmdbId -and $ofMovies) { $entry.Facts = ConvertTo-PlaylistMovieFacts (Get-PlaylistMetadata "movie/$($entry.TmdbId)?append_to_response=credits,videos") }
-            elseif ($entry.TmdbId) { $entry.Facts = ConvertTo-PlaylistShowFacts (Get-PlaylistMetadata "tv/$($entry.TmdbId)?append_to_response=external_ids,videos") }
+            if ($entry.TmdbId -and $ofMovies) { $detail = Get-PlaylistMetadata "movie/$($entry.TmdbId)?append_to_response=credits,videos"; $entry.Facts = ConvertTo-PlaylistMovieFacts $detail }
+            elseif ($entry.TmdbId) { $detail = Get-PlaylistMetadata "tv/$($entry.TmdbId)?append_to_response=external_ids,videos"; $entry.Facts = ConvertTo-PlaylistShowFacts $detail }
+            if ($entry.Facts) { $language = [string](Get-PlaylistProp $detail 'original_language' '') }
             $worked++
+            if ($doubt -and $language -ne 'pt') { $foreign[$id] = $true; continue }
         }
-        catch { $failed++; if (-not $worked -or $inPool[$id]) { continue } }
+        catch { $failed++; if (-not $worked -or $inPool[$id] -or $doubt) { continue } }
         if ($inPool[$id]) { $pool = @($pool | ForEach-Object { if ($_.Id -eq $id) { $entry } else { $_ } }) } else { $pool += $entry }
     }
 
-    $state = [ordered]@{ Applied = $applied; Choices = @($choices.Values | Sort-Object Id); Pool = $pool }
+    $seenFailure = Update-PlaylistReviewSeen -Pool $pool -Movies:$ofMovies -Seen $seen
+    # A title without a match at first may have got its TMDb id only now.
+    $pool = @($pool | Where-Object { -not $seen[[string]$_.Id] -and -not ($_.TmdbId -and $watched["tmdb://$($_.TmdbId)"]) })
+    foreach ($id in $seen.Keys) { $hidden[$id] = $true }
+
+    $state = [ordered]@{ Applied = $applied; Choices = @($choices.Values | Sort-Object Id); Pool = $pool; Seen = @($seen.Keys | Sort-Object); Foreign = @($foreign.Keys | Sort-Object) }
     if ((ConvertTo-Json -InputObject $state -Depth 30).Trim() -cne $before.Trim()) { Write-PlaylistJson -Path $StatePath -Value $state }
 
     $items = @(foreach ($entry in $pool) {
+        # Not shown before the Plex account has told whether it was watched.
+        if ($entry.TmdbId -and -not (Get-PlaylistProp $entry 'Checked' '')) { continue }
         $show = $titles[[string]$entry.Id]
         $item = if ($entry.Facts) { $entry.Facts.PSObject.Copy() } else { [pscustomobject]@{ Title = [string]$show.title; ImdbId = ''; LastAir = ''; ReleaseDate = '' } }
         if (-not $item.ImdbId) { $item.ImdbId = [string]$show.imdbId }
-        $extra = @{ Id = [string]$entry.Id; Popular = -not $listed.ContainsKey([string]$entry.Id); TmdbId = [string]$entry.TmdbId; Guess = [bool]$entry.Guess; Year = [int]$show.year; Path = [string]$show.path; ReleaseDate = $(if ($ofMovies) { $item.ReleaseDate } else { $item.LastAir }); Watched = [bool]($entry.TmdbId -and "tmdb://$($entry.TmdbId)" -in $WatchedIds); InPlex = [bool]($entry.TmdbId -and "tmdb://$($entry.TmdbId)" -in $ownedIds) }
+        $extra = @{ Id = [string]$entry.Id; Outside = -not $listed.ContainsKey([string]$entry.Id); Brazil = [bool](Get-PlaylistProp $entry 'Brazil' $false); TmdbId = [string]$entry.TmdbId; Guess = [bool]$entry.Guess; Year = [int]$show.year; Path = [string]$show.path; ReleaseDate = $(if ($ofMovies) { $item.ReleaseDate } else { $item.LastAir }); InPlex = [bool]($entry.TmdbId -and "tmdb://$($entry.TmdbId)" -in $ownedIds) }
         foreach ($name in $extra.Keys) { $item | Add-Member -NotePropertyName $name -NotePropertyValue $extra[$name] -Force }
         $item
     })
@@ -145,8 +205,8 @@ function Get-PlaylistReview {
     $sync = $null; $syncPath = Join-Path (Split-Path -Parent $ListPath) $(if ($ofMovies) { 'justwatch-movies-sync.json' } else { 'justwatch-sync.json' })
     if (Test-Path -LiteralPath $syncPath) { try { $sync = [IO.File]::ReadAllText($syncPath) | ConvertFrom-Json } catch { } }
     return [pscustomobject]@{
-        Kind = $Kind; Sync = $sync; Applied = $applied; Total = $listed.Count; Left = $listed.Count - @($listed.Keys | Where-Object { & $decided $_ }).Count + @($items | Where-Object Popular).Count
-        Items = $items; Kept = $kept; Removed = $removed; Failed = $failed
+        Kind = $Kind; Sync = $sync; Applied = $applied; Total = $listed.Count; Left = $listed.Count - @($listed.Keys | Where-Object { $hidden[$_] -or (& $decided $_) }).Count + @($items | Where-Object Outside).Count
+        Items = $items; Kept = $kept; Removed = $removed; Failed = $failed; SeenFailure = $seenFailure
         Next = @($kept | Where-Object Next | ForEach-Object { [pscustomobject]@{ Text = "$($_.Title) $(if ($_.Year) { $_.Year })".Trim(); TmdbId = $_.TmdbId; Added = ([string]$_.At).Substring(0, 10) } })
     }
 }
@@ -170,7 +230,7 @@ function Get-PlaylistReviewSection {
         if ($problem.Contains('-Setup')) { $retry = 'Trying again cannot fix this: run justwatch-sync.ps1 -Setup, then the next hourly run syncs again.' }
     }
     $warning = if ($problem) { "<p class=`"sync-warning`" role=`"alert`">JustWatch sync is failing. $(& $Encode $retry)</p>" } else { '' }
-    $html = @("<section id=`"$id`" class=`"review-box`" data-kind=`"$($Review.Kind)`" hidden><div class=`"head`"><p id=`"$id-count`" role=`"status`"></p><progress id=`"$id-day`" class=`"review-day`" " + 'max="20" value="0" aria-label="Reviewed today"></progress>' + $warning + '</div>')
+    $html = @("<section id=`"$id`" class=`"review-box`" data-kind=`"$($Review.Kind)`" hidden><div class=`"head`"><p id=`"$id-count`" role=`"status`"></p><progress id=`"$id-day`" class=`"review-day`" " + 'max="30" value="0" aria-label="Reviewed today"></progress>' + $warning + '</div>')
     $html += '<ul class="review">'
     foreach ($item in $Review.Items) {
         $facts = ''; $length = ''; $state = ''; $people = ''
@@ -192,10 +252,10 @@ function Get-PlaylistReviewSection {
             $state = "<span class=`"phase`" data-phase=`"$($item.Phase)`">$(& $Encode $(if ($item.Phase -eq 'open') { 'Not ended, no new season yet' } else { $item.Say }))</span>"
         }
         else { $facts = $year }
-        $known = if ($item.InPlex) { 'Already in your Plex library' } elseif ($item.Watched) { 'You watched it on Plex' } elseif ($item.TmdbId -and $item.TmdbId -in $ConsideredIds) { if ($ofMovies) { 'Already in your download list' } else { 'Already in Shows to consider' } } else { '' }
+        $known = if ($item.InPlex) { 'Already in your Plex library' } elseif ($item.TmdbId -and $item.TmdbId -in $ConsideredIds) { if ($ofMovies) { 'Already in your download list' } else { 'Already in Shows to consider' } } else { '' }
         $image = [string](Get-PlaylistProp $item 'Poster' '')
         $glow = if ($image -match '^/[\w.-]+$') { " style=`"--poster:url('https://image.tmdb.org/t/p/w92$image')`"" } else { '' }
-        $html += "<li class=`"cand`" data-review=`"$(& $Encode $item.Id)`" tabindex=`"-1`" hidden data-year=`"$year`"$(if ($item.Popular) { ' data-popular' })$(if ($ofMovies -and $known) { ' data-known' })$glow><div class=`"thumb`">$(& $Poster $image $item.Title 'w342')</div><div class=`"what`"><h3 class=`"title`">$(& $Encode $item.Title)</h3>"
+        $html += "<li class=`"cand`" data-review=`"$(& $Encode $item.Id)`" tabindex=`"-1`" hidden data-year=`"$year`"$(if ($item.Outside) { if ($item.Brazil) { ' data-brazil' } else { ' data-popular' } })$(if ($ofMovies -and $known) { ' data-known' })$glow><div class=`"thumb`">$(& $Poster $image $item.Title 'w342')</div><div class=`"what`"><h3 class=`"title`">$(& $Encode $item.Title)</h3>"
         if (Get-PlaylistProp $item 'Original' '') { $html += "<span class=`"original`" dir=`"auto`">$(& $Encode $item.Original)</span>" }
         $html += "<p class=`"facts`">$(& $Encode $facts)</p><p class=`"facts`">$(& $Encode $length)</p>$people<div class=`"line`">$(& $Scores (Get-PlaylistProp $item 'Rating') $item.Title)$state</div>"
         if ($known) { $html += "<p class=`"known`">$known</p>" }

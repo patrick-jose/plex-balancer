@@ -1,4 +1,4 @@
-"""Remove the shows and movies marked in the daily review from JustWatch, copy both lists and the most popular titles. Run through justwatch-sync.ps1.
+"""Remove the shows and movies marked in the daily review from JustWatch, copy both lists, the most popular titles and the Brazilian ones. Run through justwatch-sync.ps1.
 
 Only titles whose newest answer is "remove" are removed, on the first run after it. Nothing is ever added. JustWatch has no public access to lists: this repeats the
 website's own requests, so JustWatch can break it.
@@ -18,6 +18,7 @@ LIST = '''query GetTVShowTracking($country: Country!, $language: Language!, $vie
     pageInfo { endCursor hasNextPage }
     edges { node { __typename ... on Show {
       id
+      seenState(country: $country) { seenEpisodeCount }
       watchlistEntryV2 { createdAt }
       tvShowTrackingEntry { createdAt }
       content(country: $country, language: $language) { title originalTitle originalReleaseYear fullPath externalIds { imdbId tmdbId } }
@@ -31,6 +32,7 @@ MOVIES = '''query GetTitleListV2($country: Country!, $language: Language!, $firs
     pageInfo { endCursor hasNextPage }
     edges { node { __typename ... on Movie {
       id
+      seenlistEntry { createdAt }
       content(country: $country, language: $language) { title originalTitle originalReleaseYear fullPath externalIds { imdbId tmdbId } }
     } } }
   }
@@ -42,17 +44,17 @@ POPULAR = '''query GetPopularTitles($country: Country!, $language: Language!, $f
     edges { node { __typename id
       ... on Movie { seenlistEntry { createdAt } watchlistEntryV2 { createdAt } dislikelistEntry { createdAt } }
       ... on Show { seenState(country: $country) { seenEpisodeCount } tvShowTrackingEntry { createdAt } watchlistEntryV2 { createdAt } dislikelistEntry { createdAt } }
-      ... on MovieOrShow { content(country: $country, language: $language) { title originalTitle originalReleaseYear fullPath externalIds { imdbId tmdbId } } }
+      ... on MovieOrShow { content(country: $country, language: $language) { title originalTitle originalReleaseYear fullPath productionCountries externalIds { imdbId tmdbId } } }
     } }
   }
 }'''
-POPULAR_PAGES = 3  # Of 100 titles each.
+POPULAR_PAGES, BRAZIL_PAGES = 3, 5  # Of 100 titles each.
 # Each list has its own files, so trouble with one never holds back the other.
 KINDS = {
     'shows': {'list': 'justwatch.json', 'review': 'review.json', 'status': 'justwatch-sync.json', 'id': r'ts\d+',
-              'popular': 'justwatch-popular-shows.json', 'type': 'SHOW'},
+              'popular': 'justwatch-popular-shows.json', 'brazil': 'justwatch-brazil-shows.json', 'type': 'SHOW'},
     'movies': {'list': 'justwatch-movies.json', 'review': 'review-movies.json', 'status': 'justwatch-movies-sync.json', 'id': r'tm\d+',
-               'popular': 'justwatch-popular-movies.json', 'type': 'MOVIE'}}
+               'popular': 'justwatch-popular-movies.json', 'brazil': 'justwatch-brazil-movies.json', 'type': 'MOVIE'}}
 PAGES_END = 1900  # JustWatch refuses to page past about 2000 titles.
 
 
@@ -107,6 +109,10 @@ def record(node):
             'path': c.get('fullPath') or '', 'tmdbId': ids.get('tmdbId') or '', 'imdbId': ids.get('imdbId') or ''}
 
 
+def seen(node):
+    return bool(node.get('seenlistEntry') or (node.get('seenState') or {}).get('seenEpisodeCount'))
+
+
 def saved_list(kind, total, titles):
     if len(titles) < total - 5:
         raise RuntimeError(f'JustWatch gave only {len(titles)} of {total} {kind}')
@@ -134,7 +140,7 @@ def read_movies(ask, pause):
         while True:
             for node in (edge['node'] for edge in answer['edges']):
                 if node.get('id'):
-                    movies[node['id']] = record(node)
+                    movies[node['id']] = {**record(node), 'seen': seen(node)}
             if not answer['pageInfo']['hasNextPage']:
                 break
             if answer['pageInfo']['endCursor'] in (None, '', cursor):
@@ -153,7 +159,7 @@ def read_shows(ask, pause):
         for node in (edge['node'] for edge in page['edges']):
             if not node.get('id'):
                 continue
-            shows[node['id']] = {**record(node), 'watchlist': bool(node.get('watchlistEntryV2')), 'tracked': bool(node.get('tvShowTrackingEntry'))}
+            shows[node['id']] = {**record(node), 'seen': seen(node), 'watchlist': bool(node.get('watchlistEntryV2')), 'tracked': bool(node.get('tvShowTrackingEntry'))}
         if not page['pageInfo']['hasNextPage']:
             break
         if page['pageInfo']['endCursor'] in (None, '', cursor):
@@ -163,22 +169,26 @@ def read_shows(ask, pause):
     return saved_list('shows', page['totalCount'], shows)
 
 
-def read_popular(ask, kind, pause):
-    """The most popular titles in Brazil, most popular first, without those seen, tracked, disliked or on the watchlist."""
-    titles, cursor = {}, ''
-    for _ in range(POPULAR_PAGES):
+def read_popular(ask, kind, pause, brazil=False):
+    """The most popular titles in Brazil, most popular first, without those seen, tracked, disliked or on the watchlist.
+    With brazil, only titles produced there; "shared" marks those made with other countries, often not Brazilian at all."""
+    titles, cursor, filters = {}, '', {'objectTypes': [KINDS[kind]['type']]}
+    if brazil:
+        filters['productionCountries'] = ['BR']
+    for _ in range(BRAZIL_PAGES if brazil else POPULAR_PAGES):
         time.sleep(pause)
-        page = ask('GetPopularTitles', POPULAR, {'country': 'BR', 'language': 'en', 'first': 100, 'after': cursor,
-                                                 'filter': {'objectTypes': [KINDS[kind]['type']]}})['popularTitles']
+        page = ask('GetPopularTitles', POPULAR, {'country': 'BR', 'language': 'en', 'first': 100, 'after': cursor, 'filter': filters})['popularTitles']
         for node in (edge['node'] for edge in page['edges']):
-            known = any(node.get(k) for k in ('seenlistEntry', 'watchlistEntryV2', 'dislikelistEntry', 'tvShowTrackingEntry'))
-            if not known and not (node.get('seenState') or {}).get('seenEpisodeCount') and re.fullmatch(KINDS[kind]['id'], node.get('id') or ''):
+            known = any(node.get(k) for k in ('watchlistEntryV2', 'dislikelistEntry', 'tvShowTrackingEntry'))
+            if not known and not seen(node) and re.fullmatch(KINDS[kind]['id'], node.get('id') or ''):
                 titles[node['id']] = record(node)
+                if brazil:
+                    titles[node['id']]['shared'] = len(node['content'].get('productionCountries') or []) > 1
         cursor = page['pageInfo']['endCursor']
         if not page['pageInfo']['hasNextPage'] or not cursor:
             break
     if not titles:
-        raise RuntimeError('JustWatch gave no popular titles')
+        raise RuntimeError(f"JustWatch gave no {'Brazilian' if brazil else 'popular'} titles")
     return {'app': 'plex-balancer-justwatch', kind: list(titles.values())}
 
 
@@ -243,11 +253,12 @@ def sync(data, kind, status, preview, ask, pause):
         raise problem
     known = {s['id'] for s in old}
     lines = [f"JustWatch synced: {len(ids)} {kind}, {len(gone)} removed, {len(ids - known)} new, {len(todo) - len(gone)} still to remove."] + ['  removed: ' + c['Title'] for c in gone]
-    # Only an extra for the review: without it the older popular list stays in use.
-    try:
-        write_text(os.path.join(data, KINDS[kind]['popular']), json.dumps(read_popular(ask, kind, pause), ensure_ascii=False, indent=1))
-    except Exception as e:
-        lines.append(f'The popular {kind} were not updated: {e}'[:300])
+    # Only extras for the review: without a new list the older one stays in use.
+    for extra, name in (('popular', 'popular'), ('brazil', 'Brazilian')):
+        try:
+            write_text(os.path.join(data, KINDS[kind][extra]), json.dumps(read_popular(ask, kind, pause, extra == 'brazil'), ensure_ascii=False, indent=1))
+        except Exception as e:
+            lines.append(f'The {name} {kind} were not updated: {e}'[:300])
     return lines
 
 
