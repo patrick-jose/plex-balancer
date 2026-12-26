@@ -829,7 +829,11 @@ details[open] .names { visibility: hidden; }
 .what > span { display: block; }
 .original { display: block; font-size: 14px; }
 .scores { display: inline-flex; gap: 12px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.card .scores { flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
+/* Sized by the card, so the three scores share one line whatever font the computer has. */
+.card { container-type: inline-size; }
+.card .scores { flex-wrap: wrap; gap: 4px .7em; margin-top: 6px; font-size: clamp(10px, 6.4cqi, 15px); }
+.card .scores i { margin-right: .3em; padding: 1px .3em; font-size: .75em; }
+.card .scores img { width: 1.2em; height: 1.2em; margin-right: .25em; }
 .scores i { margin-right: 5px; padding: 1px 5px; border-radius: 3px; font-size: 11px; font-style: normal; font-weight: 700; }
 .imdb { background: #f5c518; color: #000; }
 .scores a, .scores span { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }

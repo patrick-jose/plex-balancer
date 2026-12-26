@@ -272,7 +272,9 @@ $script:PlaylistReviewStyle = @'
   .review .scores img { width: 24px; height: 24px; }
   .review .scores i { font-size: 14px; }
   .review .cand .plot { margin-top: 24px; font-size: 20px; -webkit-line-clamp: 8; }
-  .review .choose button { min-height: 52px; padding: 10px 32px; border-radius: 26px; font-size: 18px; }
+  /* Sized by the space beside the poster, so the four answers share one line. */
+  .review .what { container-type: inline-size; }
+  .review .choose button { min-height: 52px; padding: 10px clamp(8px, 10cqi - 40px, 32px); border-radius: 26px; font-size: clamp(14px, 3.1cqi, 18px); white-space: nowrap; }
   .review .links .go { font-size: 16px; }
   .review-done { display: grid; align-content: center; justify-items: center; min-height: 672px; }
   .review-lists { grid-column: 2; grid-row: 2 / span 3; }
