@@ -32,12 +32,12 @@ function Get-PlaylistStorage {
         if ($IsShow -and $full) { return $full } else { return $plain.Trim() }
     }
 
-    $drives = @{}; $titles = @{}; $files = 0; $bytes = 0L; $watched = 0L; $watchedFiles = 0; $start = ''
+    $drives = @{}; $titles = @{}; $sizes = @{}; $files = 0; $bytes = 0L; $watched = 0L; $watchedFiles = 0; $start = ''
     foreach ($property in $index.Files.PSObject.Properties) {
         $file = $property.Value
         if (-not $start -or [string]::CompareOrdinal([string]$file.FirstSeen, $start) -lt 0) { $start = [string]$file.FirstSeen }
         if ($file.State -ne 'Present') { continue }
-        $size = [long]$file.Size; $isShow = $file.Library -in $showLibraries
+        $size = [long]$file.Size; $isShow = $file.Library -in $showLibraries; $sizes[[string]$file.Path] = $size
         $letter = $file.Path.Substring(0, 1).ToUpperInvariant()
         if (-not $drives[$letter]) { $drives[$letter] = [pscustomobject]@{ Movies = 0L; Shows = 0L } }
         if ($isShow) { $drives[$letter].Shows += $size } else { $drives[$letter].Movies += $size }
@@ -89,12 +89,10 @@ function Get-PlaylistStorage {
         At = & $time $index.At; Files = $files; Size = $bytes; Watched = $watched; WatchedFiles = $watchedFiles; Drives = $drives
         MovieCount = @($all | Where-Object { -not $_.IsShow }).Count; ShowCount = @($all | Where-Object IsShow).Count
         MovieSize = [long](@($all | Where-Object { -not $_.IsShow }) | Measure-Object Size -Sum).Sum
-        TopShows = @($all | Where-Object IsShow | Sort-Object Size -Descending | Select-Object -First $Top)
-        TopMovies = @($all | Where-Object { -not $_.IsShow } | Sort-Object Size -Descending | Select-Object -First $Top)
         TopWatched = @($all | Where-Object Watched | Sort-Object Watched -Descending | Select-Object -First $Top)
         # Movies still not watched after the longest time here.
         Oldest = @($all | Where-Object { -not $_.IsShow -and -not $_.Watched -and $_.Since } | Sort-Object Since | Select-Object -First $Top)
-        Days = @($perDay.Values); Recent = $recent
+        Days = @($perDay.Values); Recent = $recent; Sizes = $sizes
     }
 }
 
@@ -106,9 +104,108 @@ function Format-PlaylistSize {
     return ($Bytes / 1GB).ToString('0', $culture) + ' GB'
 }
 
-function Get-PlaylistStorageSection {
-    # Signal is the traffic light, already written by the page.
-    param($Storage, [object[]]$Drives = @(), [string]$Signal = '', [int]$StartGB = 250, [scriptblock]$Encode)
+function Get-PlaylistForecast {
+    # When watching the playlist in its order frees enough space for the next round of movies. Watched files are
+    # deleted by the playlist run, so each title gives back its size. Retirements are those past deletions: they
+    # tell how many titles a day the user really watches. New downloads are not foreseen.
+    param([object[]]$Queue = @(), [object[]]$Library = @(), [object[]]$Retirements = @(), [hashtable]$Sizes = @{}, [double]$Free = 0, [int]$StartGB = 250, [datetime]$Now = (Get-Date), [int]$Show = 5)
+    $goal = [double]$StartGB * 1GB
+    $seen = @{}; foreach ($item in $Library) { if ($item.Watched) { $seen[[string]$item.Identity] = $true } }
+    $steps = @(foreach ($item in @($Queue | Where-Object { $_ })) {
+        $size = 0L
+        foreach ($path in @($item.Paths | Where-Object { $_ })) { $size += [long]$Sizes[[string]$path] }
+        [pscustomobject]@{ Item = $item; Size = $size; Watched = [bool]($item.Watched -or $seen[[string]$item.Identity]); Place = 0; After = 0.0; Poster = '' }
+    })
+    # A file the last scan did not see yet counts as an average one.
+    $average = [long]($steps | Where-Object Size | Measure-Object Size -Average).Average
+    $total = $Free; $place = 0; $path = @(); $reached = $Free -ge $goal
+    foreach ($step in $steps) {
+        if (-not $step.Size) { $step.Size = $average }
+        $total += $step.Size; $step.After = $total
+        # Already watched: its space comes back without watching anything more.
+        if (-not $step.Watched) { $place++; $step.Place = $place }
+        if (-not $reached) { $path += $step; if ($total -ge $goal) { $reached = $true } }
+    }
+    $count = @($path | Where-Object { -not $_.Watched }).Count
+
+    $times = @(foreach ($record in @($Retirements | Where-Object { $_ })) {
+        try { [pscustomobject]@{ At = [datetime]::Parse([string]$record.At, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind); Bytes = [double](Get-PlaylistProp $record 'Bytes' 0) } } catch { }
+    }) | Sort-Object At
+    $times = @($times); $rates = @()
+    if ($times.Count) {
+        # Watching comes in bursts: the middle of three periods is the estimate, the other two its range.
+        $history = [math]::Max(7, ($Now - $times[0].At).TotalDays)
+        $rates = @(foreach ($days in 14, 30, 60) { @($times | Where-Object { $_.At -gt $Now.AddDays(-$days) }).Count / [math]::Min($days, $history) }) | Sort-Object
+        $rates = @($rates)
+    }
+    $dayFor = { param($Rate) if ($Rate -gt 0) { $Now.Date.AddDays([math]::Ceiling($count / $Rate)) } }
+    $month = @($times | Where-Object { $_.At -gt $Now.AddDays(-30) })
+    $rate = if ($rates.Count) { [double]$rates[1] } else { 0.0 }
+    # One more title a day than now.
+    $faster = [int][math]::Floor($rate) + 1
+    return [pscustomobject]@{
+        Goal = $goal; Free = $Free; Ready = $Free -ge $goal; Reached = $reached; Total = $total
+        Path = $path; Count = $count; Next = @($steps | Where-Object { -not $_.Watched } | Select-Object -First $Show)
+        Rate = $rate; MonthCount = $month.Count; MonthSize = [double]($month | Measure-Object Bytes -Sum).Sum
+        Day = $(if ($rates.Count) { & $dayFor $rate }); Early = $(if ($rates.Count) { & $dayFor $rates[2] }); Late = $(if ($rates.Count) { & $dayFor $rates[0] })
+        Faster = $faster; FasterDay = (& $dayFor $faster)
+    }
+}
+
+function Get-PlaylistForecastPanel {
+    param($Forecast, [double]$Added = 0, [scriptblock]$Encode, [scriptblock]$Poster)
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $f = $Forecast; $next = @($f.Next); $goal = Format-PlaylistSize $f.Goal
+    $plural = { param($Number, $Word) "$Number $Word$(if ($Number -ne 1) { 's' })" }
+    $date = { param($Day) if (($Day - (Get-Date)).TotalDays -gt 180) { $Day.ToString('MMMM yyyy', $culture) } else { $Day.ToString('d MMM', $culture) } }
+    $name = { param($Item) if ($Item.Type -eq 'episode') { '{0} S{1:00}E{2:00}' -f $Item.Show, [int]$Item.Season, [int]$Item.Episode } else { [string]$Item.Title } }
+    $last = if (@($f.Path).Count) { @($f.Path)[-1] }
+    if ($f.Ready) { $big = 'Ready now'; $say = "You already have the $goal for the next round. Watching on keeps it that way." }
+    elseif (-not $f.Reached) { $big = 'Not with this playlist'; $say = "All of it would bring you to $(Format-PlaylistSize $f.Total) free. The rest has to be deleted by hand." }
+    elseif (-not $f.Count) { $big = 'On the next run'; $say = 'What you already watched is enough. Its files are about to be deleted.' }
+    else {
+        $movies = @($f.Path | Where-Object { -not $_.Watched -and $_.Item.Type -eq 'movie' }).Count
+        $mix = @(if ($f.Count - $movies) { & $plural ($f.Count - $movies) 'episode' }; if ($movies) { & $plural $movies 'movie' }) -join ' and '
+        $big = if ($f.Day) { "Around $(& $date $f.Day)" } else { "After $(& $plural $f.Count 'title')" }
+        $say = "$mix to go. The light turns green after <b>$(& $Encode (& $name $last.Item))</b>."
+        if ($f.Day -and $f.Early -and $f.Late -and $f.Early -ne $f.Late) { $say += " Between $(& $date $f.Early) and $(& $date $f.Late), going by your last two months." }
+        elseif ($f.Day -and $f.Early -and -not $f.Late) { $say += " As early as $(& $date $f.Early)." }
+        elseif (-not $f.Day) { $say += ' A date appears once you have watched something lately.' }
+    }
+    $html = "<section class=`"panel`" data-panel=`"forecast`"><div class=`"panel-head`"><h3>Next green light</h3><p>$goal free across all drives</p></div><div class=`"goal`"><strong>$big</strong><p>$say</p></div>"
+    if (-not $f.Ready) {
+        # The whole bar is the goal: what is free now, then every title on the way as wide as its size.
+        $part = { param($Bytes) (100 * [math]::Max([double]0, [double]$Bytes) / $f.Goal).ToString('0.###', $culture) }
+        $html += "<div class=`"road`" role=`"img`" aria-label=`"$(Format-PlaylistSize $f.Free) of $goal free`"><u class=`"is-watched`" style=`"width:$(& $part $f.Free)%`" title=`"Free now: $(Format-PlaylistSize $f.Free)`"></u>"
+        foreach ($step in $f.Path) {
+            $kind = if ($step.Item.Type -eq 'movie') { 'movies' } else { 'shows' }
+            $html += "<u class=`"is-$kind`" style=`"width:$(& $part ([math]::Min([double]$step.Size, $f.Goal - ($step.After - $step.Size))))%`" title=`"$(& $Encode (& $name $step.Item)): $(Format-PlaylistSize $step.Size)`"></u>"
+        }
+        $html += "</div><p class=`"axis date`"><span><b class=`"key is-watched`"></b>$(Format-PlaylistSize $(if ($f.Free -ge 1GB) { [math]::Floor($f.Free / 1GB) * 1GB } else { $f.Free })) free now<b class=`"key is-shows`"></b>Episodes<b class=`"key is-movies`"></b>Movies</span><span>$goal</span></p>"
+    }
+    if ($next.Count) {
+        $html += '<div class="panel-head up-head"><h3>Up next</h3><p>Watched files are deleted for you</p></div><ol class="up">' + (-join @($next | ForEach-Object {
+            $isEpisode = $_.Item.Type -eq 'episode'
+            $title = if ($isEpisode) { $_.Item.Show } else { $_.Item.Title }
+            $about = if ($isEpisode) { 'S{0:00}E{1:00} {2}' -f [int]$_.Item.Season, [int]$_.Item.Episode, $_.Item.Title } else { 'Movie' }
+            "<li><div class=`"thumb`">$(& $Poster $_.Poster $title 'w185')</div><div class=`"up-text`"><h3 title=`"$(& $Encode $title)`">$(& $Encode $title)</h3><span class=`"date`" title=`"$(& $Encode $about)`">$(& $Encode $about)</span><strong>+$(Format-PlaylistSize $_.Size)</strong><span class=`"date`">then $(Format-PlaylistSize $_.After) free</span></div></li>"
+        })) + '</ol>'
+        $gain = [double]($next | Measure-Object Size -Sum).Sum
+        $tips = @(if ($next.Count -gt 1) { "Watch these $($next.Count) to free <b>$(Format-PlaylistSize $gain)</b>$(if (-not $f.Ready) { ", $([int][math]::Min(100, [math]::Round(100 * $gain / ($f.Goal - $f.Free))))% of what is missing" })." })
+        if (-not $f.Ready) {
+            $largest = $f.Path | Where-Object { -not $_.Watched } | Sort-Object Size -Descending | Select-Object -First 1
+            if ($largest) { $tips += "Biggest step on the way: <b>$(& $Encode (& $name $largest.Item))</b>, $(Format-PlaylistSize $largest.Size), number $($largest.Place) in line." }
+            if ($f.Reached -and $f.Count -and $f.FasterDay -and (-not $f.Day -or $f.FasterDay -lt $f.Day)) { $tips += "Watch <b>$($f.Faster) a day</b> to get there by <b>$(& $date $f.FasterDay)</b>." }
+        }
+        $html += '<ul class="tips">' + (-join @($tips | ForEach-Object { "<li>$_</li>" })) + '</ul>'
+    }
+    $basis = @(if ($f.MonthCount) { "In the last 30 days you watched $(& $plural $f.MonthCount 'title') from the playlist and freed $(Format-PlaylistSize $f.MonthSize)." })
+    if (-not $f.Ready) { $basis += "New downloads push the date back$(if ($Added) { ": $(Format-PlaylistSize $Added) arrived in the same time" })." }
+    return $html + "<p class=`"basis date`">$($basis -join ' ')</p></section>"
+}
+
+function Get-PlaylistStorageSection {    # Signal is the traffic light, already written by the page.
+    param($Storage, [object[]]$Drives = @(), [string]$Signal = '', [int]$StartGB = 250, [scriptblock]$Encode, [scriptblock]$Poster)
     $culture = [Globalization.CultureInfo]::InvariantCulture
     $known = @($Drives | Where-Object { $_ -and $_.Total })
     $width = { param($Part, $Whole) if ($Whole) { ([math]::Max([double]0, [math]::Min([double]100, [double](100 * $Part / $Whole)))).ToString('0.##', $culture) } else { '0' } }
@@ -155,12 +252,13 @@ function Get-PlaylistStorageSection {
     $html += & $tile (Format-PlaylistSize $Storage.Watched) 'already watched' $enough
     $html += (& $tile "$(if ($added -ge $removed) { '+' } else { '&minus;' })$(Format-PlaylistSize ([math]::Abs($added - $removed)))" "in $($Storage.Days.Count) days" "$(Format-PlaylistSize $added) added, $(Format-PlaylistSize $removed) removed") + '</div>'
 
+    $forecast = Get-PlaylistProp $Storage 'Forecast'
+    if ($forecast) { $html += Get-PlaylistForecastPanel -Forecast $forecast -Added $added -Encode $Encode -Poster $Poster }
     $html += & $panel 'drives' 'Drives' (($dot -f 'movies', 'Movies') + ($dot -f 'shows', 'Shows') + ($dot -f 'other', 'Other files') + ($dot -f 'free', 'Free')) $space
     $oldest = if ($Storage.TopWatched.Count -lt 6 -and $Storage.Oldest.Count) {
         '<div class="panel-head more-space"><h3>Waiting the longest</h3><p>Movies not watched yet</p></div>' + (& $bars $Storage.Oldest 'Size' 'movies' { param($t) 'here since ' + [DateTimeOffset]::FromUnixTimeSeconds($t.Since).LocalDateTime.ToString('MMM yyyy', $culture) })
     }
     $html += & $panel 'watched' 'Watched and still here' 'What you could delete first' $(if ($Storage.TopWatched.Count) { & $bars $Storage.TopWatched 'Watched' 'shows' { param($t) if ($t.IsShow) { "$($t.WatchedFiles) of $(& $plural $t.Files 'episode')" } else { 'Movie' } } } else { '<p class="date">Nothing watched takes up space.</p>' }; $oldest)
-    $html += & $panel 'shows' 'Largest shows' ($dot -f 'watched', 'Watched part') (& $bars $Storage.TopShows 'Size' 'shows' { param($t) & $plural $t.Files 'episode' })
 
     $most = [double](@($Storage.Days | ForEach-Object { $_.Added; $_.Removed }) | Measure-Object -Maximum).Maximum
     $columns = -join @($Storage.Days | ForEach-Object {
@@ -175,7 +273,6 @@ function Get-PlaylistStorageSection {
         "<li data-kind=`"$($_.Kind)`"><span class=`"label`">$(& $Encode $_.Name)</span><strong>$(Format-PlaylistSize $_.Size)</strong><span class=`"date`">$what</span><span class=`"date`">$($_.At.ToString('d MMM HH:mm', $culture))</span></li>"
     })
     $html += & $panel 'recent' 'Latest changes' "Files checked $($Storage.At.ToString('d MMM HH:mm', $culture))" $(if ($lines) { "<ol class=`"log`">$lines</ol>" } else { '<p class="date">Nothing changed lately.</p>' })
-    $html += & $panel 'movies' 'Largest movies' ($dot -f 'watched', 'Watched') (& $bars $Storage.TopMovies 'Size' 'movies' { param($t) if ($t.Watched) { 'Watched' } else { 'Not watched yet' } })
     return $html + '</section>'
 }
 
@@ -271,6 +368,23 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .bars.slim li { grid-template-columns: 120px minmax(0, 1fr) 32px; align-items: center; }
 .bars.slim i { grid-column: 2; }
 .bars.slim strong { text-align: right; }
+.goal strong { font: 600 32px/1.15 Bahnschrift, "Segoe UI", system-ui, sans-serif; color: var(--good); }
+.goal p, .basis { margin: 2px 0 0; }
+.road { display: flex; gap: 1px; height: 16px; margin-top: 12px; border-radius: 8px; background: #ffffff12; overflow: hidden; }
+.road u { flex: none; min-width: 0; }
+.road u:hover { filter: brightness(1.35); }
+.up-head { margin: 16px 0 8px; }
+.up { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; }
+.up li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; align-items: center; }
+.up .thumb { aspect-ratio: 2 / 3; border-radius: 6px; overflow: hidden; background: var(--art); }
+.up li:first-child .thumb { outline: 2px solid var(--fill); outline-offset: 2px; }
+.up-text { display: flex; flex-direction: column; min-width: 0; font-size: 13px; }
+.up-text h3 { margin: 0; font-size: 14px; }
+.up-text h3, .up-text .date { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.up-text strong { color: var(--good); font-size: 17px; }
+.tips { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 8px; font-size: 14px; }
+.tips li { flex: 1 1 220px; padding: 8px 12px; border-radius: 8px; background: #ffffff12; }
+.basis { margin-top: auto; font-size: 13px; }
 .log li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding-left: 12px; border-left: 3px solid #868c96; }
 .log li > :nth-child(even) { text-align: right; }
 .log .date { font-size: 12px; }
@@ -286,9 +400,10 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .days u { border-radius: 0 0 3px 3px; background: #868c96; }
 .axis { display: flex; justify-content: space-between; margin: 6px 0 0; font-size: 12px; }
 .glance .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; margin-top: 16px; }
-@media (min-width: 760px) { .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash .tiles { grid-column: 1 / -1; } }
+@media (min-width: 760px) { .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash .tiles, .dash [data-panel=forecast] { grid-column: 1 / -1; } }
 @media (min-width: 1100px) {
   .dash { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto minmax(min-content, 1.15fr) minmax(230px, 1fr); }
+  .dash [data-panel=forecast] { grid-column: span 2; }
   .dash .tiles { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)); }
   .dash .tile, .dash .light { padding: 12px 18px; }
   .dash .tile .date { font-size: 14px; }

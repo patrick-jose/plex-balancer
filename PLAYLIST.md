@@ -401,9 +401,16 @@ The page is titled "What to watch next". Under storage and that title come the d
 movies, shows (episodes to download, the cycle, shows to consider) and Star Wars, in that order.
 Each section is at least one screen tall, and the arrow at its end goes to the next one.
 
-**Storage** is a dashboard (`playlist-storage.ps1`): what fills each drive, watched files still on
-disk, the largest shows and movies, the movies waiting longest, what was added and removed in 30 days
-and the latest changes. Sizes and changes come from `storage-history/`, names and watched marks from
+**Storage** is a dashboard (`playlist-storage.ps1`): when the light will turn green, what to watch
+next, what fills each drive, watched files still on disk, the movies waiting longest, what was added
+and removed in 30 days and the latest changes.
+
+**Next green light** adds the size of each title in the managed playlist, in order, to the space free
+now until it reaches `movieRoundMinFreeGB`. The date is that number of titles divided by how many you
+watch a day, counted from the `retirement-*.json` records: the middle of the last 14, 30 and 60 days,
+with the other two as the range. New downloads cannot be foreseen and push it back. The panel needs
+`watchedFileDeletion: true`, since otherwise watching frees nothing.
+ Sizes and changes come from `storage-history/`, names and watched marks from
 Plex. It only reads and never deletes anything. Without that history only the drives are shown.
 
 The **Movies** section is built from `playlist-data/filmes.txt`: one movie per

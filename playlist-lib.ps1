@@ -737,7 +737,7 @@ function Write-PlaylistDownloadList {
     if ($summary.Count) { $summary[0] = 'To download: ' + $summary[0] } else { $summary = @('Nothing to download'); $body += '<p class="empty">Everything released is in your library or already watched.</p>' }
 
     # Space decides what can be downloaded, so it comes before everything else.
-    $top = if ($signal -or @($Drives | Where-Object { $_ }).Count) { (& $openArea 'storage' 'Storage') + (Get-PlaylistStorageSection -Storage $Storage -Drives $Drives -Signal $signal -StartGB $MovieStartGB -Encode $encode) + '</div>' } else { '' }
+    $top = if ($signal -or @($Drives | Where-Object { $_ }).Count) { (& $openArea 'storage' 'Storage') + (Get-PlaylistStorageSection -Storage $Storage -Drives $Drives -Signal $signal -StartGB $MovieStartGB -Encode $encode -Poster $poster) + '</div>' } else { '' }
     $down = { param($Next) if ($Next) { "<a class=`"down`" href=`"$($Next[1])`" title=`"Go to $($Next[2])`" aria-label=`"Go to $($Next[2])`"><svg viewBox=`"0 0 24 24`" aria-hidden=`"true`"><path d=`"M12 4v15M5 12.5l7 7 7-7`"/></svg></a>" } }
     $areas = $body -join "`n"
     for ($i = 0; $i -lt $jumps.Count; $i++) { $areas = $areas.Replace("<!--after $($jumps[$i][0])-->", [string](& $down $(if ($i + 1 -lt $jumps.Count) { $jumps[$i + 1] }))) }
@@ -923,7 +923,7 @@ footer p { margin: 0 0 4px; }
   // Without a connection a poster falls back to the first letter of its title.
   for (const image of document.images) {
     const swap = () => {
-      const box = image.closest('.card, .show, .cand, .rows li'), letter = document.createElement('span');
+      const box = image.closest('.card, .show, .cand, .rows li, .up li'), letter = document.createElement('span');
       letter.className = 'noposter';
       letter.textContent = (box.querySelector('h3, h2, .title').textContent || '?')[0];
       image.replaceWith(letter);

@@ -694,6 +694,25 @@ try {
         $storage = $null
         try { $storage = Get-PlaylistStorage -HistoryDirectory (Join-Path $PSScriptRoot 'storage-history') -ConfigPath (Join-Path $PSScriptRoot 'config.json') -Library $library }
         catch { Write-Warning "The storage dashboard was not updated: $($_.Exception.Message)" }
+        # When watching on frees enough for the next round. Only true while watched files are deleted by this run.
+        try {
+            if ($storage -and $state -and $driveSpace.Count -and (Get-PlaylistProp $script:PlaylistCfg 'watchedFileDeletion' $false)) {
+                $forecast = Get-PlaylistForecast -Queue @($state.Queue) -Library $library -Retirements @($retirements + $recoveredRetirements) -Sizes $storage.Sizes `
+                    -Free ([double]($driveSpace | Measure-Object Free -Sum).Sum) -StartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250))
+                foreach ($step in $forecast.Next) {
+                    # Without a poster the page shows the first letter.
+                    try {
+                        $isEpisode = $step.Item.Type -eq 'episode'
+                        $owner = if ($isEpisode) { $shows | Where-Object { $_.Key -eq $step.Item.ShowKey } | Select-Object -First 1 } else { $step.Item }
+                        $id = if ($owner) { Get-PlaylistProviderId $owner 'tmdb' }
+                        if ($id) { $step.Poster = [string](Get-PlaylistProp (Get-PlaylistMetadata "$(if ($isEpisode) { 'tv' } else { 'movie' })/$id") 'poster_path' '') }
+                    }
+                    catch { }
+                }
+                $storage | Add-Member -NotePropertyName Forecast -NotePropertyValue $forecast -Force
+            }
+        }
+        catch { Write-Warning "The green light forecast was not updated: $($_.Exception.Message)" }
         # Star Wars in story order: where the user is, what is next and what is coming.
         $starWars = $null
         try {
