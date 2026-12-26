@@ -1513,11 +1513,16 @@ function Get-PlaylistEpisodeAvailabilitySummary {
 function Get-PlaylistRounds {
     param([object[]]$Shows, [object[]]$Episodes, [object[]]$Original, [object[]]$Replacements,
         [hashtable]$TvStatus, [int]$Count = 25, [int]$StartRound = 1, [hashtable]$Cursors = @{}, [string[]]$ActiveIds = @(),
-        [string[]]$CycleConsumed = @(), [string[]]$PreserveCursorIds = @(), [object[]]$QueueHistory = @())
+        [string[]]$CycleConsumed = @(), [string[]]$PreserveCursorIds = @(), [object[]]$QueueHistory = @(), [string[]]$CycleShowIds = @())
     $standby = @($Replacements | ForEach-Object { $_.to })
     $active = if ($ActiveIds.Count) { @($Shows | Where-Object { $_.Identity -in $ActiveIds }) } else { @($Shows | Where-Object { $_.Title -notin $standby }) }
     $missingActiveIds = @($ActiveIds | Where-Object { $_ -notin $Shows.Identity })
     $queue = @{}
+    $lastQueued = @{}   # show key -> its latest episode already in the managed queue
+    foreach ($item in @($QueueHistory | Where-Object { $_ -and $_.Type -eq 'episode' -and $_.ShowKey })) {
+        $n = [long]$item.Season * 10000 + $item.Episode
+        if ($n -gt [long]$lastQueued[[string]$item.ShowKey]) { $lastQueued[[string]$item.ShowKey] = $n }
+    }
     foreach ($show in $Shows) {
         $seed = @($Original | Where-Object { $_.Type -eq 'episode' -and $_.ShowKey -eq $show.Key } | Sort-Object Season, Episode | Select-Object -First 1)
         $anchor = if ($seed.Count) { [long]$seed[0].Season * 10000 + $seed[0].Episode } else { 1 }
@@ -1537,6 +1542,11 @@ function Get-PlaylistRounds {
             $_.ShowKey -eq $show.Key -and $_.Season -gt 0 -and -not $_.Watched -and
             ([long]$_.Season * 10000 + $_.Episode) -ge $anchor -and ([long]$_.Season * 10000 + $_.Episode) -gt $after
         } | Sort-Object Season, Episode, Key | Group-Object Season, Episode | ForEach-Object { $_.Group[0] })
+        # A show outside the roster continues after what it already has in the queue.
+        # Planning a queued episode again would use up its turn and add nothing.
+        if ($show.Identity -notin $active.Identity -and $lastQueued.ContainsKey([string]$show.Key)) {
+            $queue[$show.Identity] = @($queue[$show.Identity] | Where-Object { ([long]$_.Season * 10000 + $_.Episode) -gt $lastQueued[[string]$show.Key] })
+        }
         $status = $TvStatus[$show.Identity]
         $relevantMissing = @()
         if ($status -and $status.Known) {
@@ -1574,8 +1584,8 @@ function Get-PlaylistRounds {
     # Alphabetical order never makes a show wait. It only decides the position, which
     # Repair-PlaylistEpisodeOrder sets on every run. Waiting for the next cycle would
     # deadlock, because a cycle that is short of shows never ends.
-    # A "new series" has no episode in the managed queue, which keeps shows that left
-    # the roster from being silently re-added.
+    # A show that left the roster but has a next episode may return, continuing after its
+    # queued ones: Plex can drop and re-add a show, and that must not lock it out.
     $newSeriesAdmissions = @()
     $vacancies = $Count - $active.Count
     if ($vacancies -gt 0) {
@@ -1583,14 +1593,13 @@ function Get-PlaylistRounds {
         $knownTitles = @($QueueHistory | Where-Object { $_ -and $_.Type -eq 'episode' -and $_.Show } | ForEach-Object { [string]$_.Show } | Where-Object { $_ } | Select-Object -Unique)
         $candidates = @($Shows | Where-Object {
             $_.Identity -notin $active.Identity -and
-            $queue[$_.Identity].Count -gt 0 -and
-            [string]$_.Key -notin $knownKeys -and
-            [string]$_.Title -notin $knownTitles
+            $queue[$_.Identity].Count -gt 0
         } | Sort-Object @{Expression='AddedAt';Descending=$true}, SortTitle, Identity)
         foreach ($candidate in @($candidates | Select-Object -First $vacancies)) {
             $active += $candidate
             $newSeriesAdmissions += [pscustomobject]@{ From='roster vacancy'; To=$candidate.Title
-                Round=$StartRound; ManualOverride=$false; NewSeries=$true }
+                Round=$StartRound; ManualOverride=$false
+                NewSeries=([string]$candidate.Key -notin $knownKeys -and [string]$candidate.Title -notin $knownTitles) }
         }
     }
     if (-not $active.Count) {
@@ -1604,7 +1613,9 @@ function Get-PlaylistRounds {
     $cursor = @{}; foreach ($k in $Cursors.Keys) { $cursor[$k] = $Cursors[$k] }
     $retired = @($rosterPromotions) + @($newSeriesAdmissions)
     $stop = @()
-    [string[]]$consumed = @($CycleConsumed | Where-Object { $_ })
+    # The queue itself also says who had a turn in this cycle. The saved list alone
+    # forgets a show that Plex briefly dropped, and would give it a second turn.
+    [string[]]$consumed = @(@($CycleConsumed) + @($CycleShowIds) | Where-Object { $_ } | Select-Object -Unique)
     $number = $StartRound
     while ($true) {
         $nextActive = @($active)
@@ -1636,9 +1647,9 @@ function Get-PlaylistRounds {
                 # A replacement is eligible only when the Plex library already
                 # contains an unwatched local episode for it; downloadability or
                 # metadata alone is not sufficient.
-                if ($candidate.Count -eq 1 -and $candidate[0].Identity -notin $nextActive.Identity -and $queue[$candidate[0].Identity].Count) {
+                if ($candidate.Count -eq 1 -and $candidate[0].Identity -notin $nextActive.Identity -and $candidate[0].Identity -notin $consumed -and $queue[$candidate[0].Identity].Count) {
                     $nextActive = @($nextActive | Where-Object { $_.Identity -ne $show.Identity }) + $candidate[0]
-                    [void]$cursor.Remove($candidate[0].Identity)
+                    if (-not $lastQueued.ContainsKey([string]$candidate[0].Key)) { [void]$cursor.Remove($candidate[0].Identity) }
                     $retired += [pscustomobject]@{ From = $show.Title; To = $candidate[0].Title; Round = $number; ManualOverride = $true }
                     continue
                 }
@@ -1649,12 +1660,12 @@ function Get-PlaylistRounds {
                 # replaced when Plex has no eligible next episode and a standby
                 # has downloaded unwatched content. Known missing releases remain
                 # protected by the checks above.
-                $downloadedStandby = @($Shows | Where-Object { $_.Identity -notin $nextActive.Identity -and $queue[$_.Identity].Count } |
+                $downloadedStandby = @($Shows | Where-Object { $_.Identity -notin $nextActive.Identity -and $_.Identity -notin $consumed -and $queue[$_.Identity].Count } |
                     Sort-Object @{Expression='AddedAt';Descending=$true}, SortTitle, Identity)
                 if ($downloadedStandby.Count) {
                     $candidate = $downloadedStandby[0]
                     $nextActive = @($nextActive | Where-Object { $_.Identity -ne $show.Identity }) + $candidate
-                    [void]$cursor.Remove($candidate.Identity)
+                    if (-not $lastQueued.ContainsKey([string]$candidate.Key)) { [void]$cursor.Remove($candidate.Identity) }
                     $retired += [pscustomobject]@{ From = $show.Title; To = $candidate.Title; Round = $number; ManualOverride = $false }
                     continue
                 }
@@ -1670,6 +1681,7 @@ function Get-PlaylistRounds {
         $items = @()
         foreach ($show in @($active | Sort-Object SortTitle, Identity)) {
             if ($show.Identity -in $consumed) { continue }
+            if ($consumed.Count -ge $Count) { break }   # a show that left the roster may hold a place
             $q = @($queue[$show.Identity])
             if (-not $q.Count) {
                 $reason = if ($blocked.ContainsKey($show.Identity)) { $blocked[$show.Identity] } else { "$($show.Title): no next local episode" }
@@ -1682,9 +1694,9 @@ function Get-PlaylistRounds {
             $queue[$show.Identity] = @($q | Select-Object -Skip 1)
             $consumed += $show.Identity
         }
-        if ($items.Count) { $rounds += [pscustomobject]@{ Number = $number; Episodes = $items; Complete = ($consumed.Count -eq $Count) } }
+        if ($items.Count) { $rounds += [pscustomobject]@{ Number = $number; Episodes = $items; Complete = ($consumed.Count -ge $Count) } }
         if ($stop.Count) { break }
-        if ($consumed.Count -ne $Count) {
+        if ($consumed.Count -lt $Count) {
             # 25 is the roster size, not a gate requiring 25 eligible episodes.
             # Continue from the saved prefix; stop when no remaining active show
             # has a next episode or a ready replacement, and resume at that slot.
@@ -2514,6 +2526,23 @@ function Fill-PlaylistCadenceGaps {
             EpisodeCount=@($block.Eps).Count }
     }
     return [pscustomobject]@{ Queue=$result; Filled=@($filled); Unfilled=@($unfilled) }
+}
+
+function Sync-PlaylistCursors {
+    # A show's position is its last queued episode. A saved cursor can drift from it when
+    # an entry is lost or a show changes places in the roster; a cursor that is ahead skips
+    # episodes for good, and one that is behind plans a queued episode again. Deferred
+    # episodes still hold their slot. Shows with nothing queued keep their saved cursor.
+    param([hashtable]$Cursors, [object[]]$Queue, [object[]]$Shows, [object[]]$Missing = @())
+    $result = @{}; foreach ($k in $Cursors.Keys) { $result[$k] = [long]$Cursors[$k] }
+    $last = @{}
+    foreach ($item in @(@($Queue) + @($Missing) | Where-Object { $_ -and $_.Type -eq 'episode' })) {
+        $n = [long]$item.Season * 10000 + [long]$item.Episode
+        if ($n -gt [long]$last[[string]$item.ShowKey]) { $last[[string]$item.ShowKey] = $n }
+    }
+    $queuedKeys = @($Queue | Where-Object { $_.Type -eq 'episode' } | ForEach-Object { [string]$_.ShowKey } | Select-Object -Unique)
+    foreach ($show in $Shows) { if ([string]$show.Key -in $queuedKeys) { $result[[string]$show.Identity] = $last[[string]$show.Key] } }
+    return $result
 }
 
 function Get-PlaylistEpisodeCycles {

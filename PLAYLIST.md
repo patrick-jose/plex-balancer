@@ -19,6 +19,14 @@ and movie order only: protecting a wrong TV order brought the same mistakes back
 hour. An imported manual queue whose cycles are unknown still only gets its episode
 numbers corrected, because its cycle boundaries cannot be known.
 
+Plex can drop a show and add it again, for example after its files move (2026-12-26, Boiling
+Point and Timberlake). So that this never repeats, skips or locks out a show:
+
+- the show list is read again after every Plex refresh the manager starts;
+- a show's position is always its last queued episode, whatever cursor was saved;
+- a show with an episode in the unfinished cycle has had its turn, even if it left the roster;
+- a show that left the roster may take a vacant place when it has an episode after its queued ones.
+
 `state.json` records each episode's cycle in `EpisodeCycles`. Do not replace this with
 counting slots or movies: the count drifts whenever an item leaves the queue. That
 drift let gap backfill put Rick and Morty and Saturday Night Live twice in one cycle.
@@ -227,6 +235,7 @@ rules, reports and handoff context are therefore available in this project.
 - A new show in Plex with a downloaded, unwatched episode fills any vacant place on the
   next run. Alphabetical order decides only its position and never makes it wait, and no
   active show has to end first. Cycles continue until no new show is left to add.
+  A show that left the roster can return the same way, after its queued episodes.
 - Playlist notifications state the current cycle number, scheduled slots, and
   slots remaining to its end. They also summarize aired/released episodes missing
   locally, explicitly say when none are known missing, and mark the check

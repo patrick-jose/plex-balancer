@@ -57,6 +57,16 @@ try {
         return @($result.ToArray())
     }
 
+    function Read-ManagedShows {
+        $result = @()
+        foreach ($s in @($script:PlaylistSections | Where-Object { $_.GetAttribute('type') -eq 'show' })) {
+            foreach ($node in @(Get-PlaylistPlexItems ("/library/sections/{0}/all?type=2&includeGuids=1" -f $s.GetAttribute('key')) 'Directory')) {
+                $result += Convert-PlaylistMedia $node $s.GetAttribute('key')
+            }
+        }
+        return $result
+    }
+
     function Read-ManagedItems {
         param([string]$Id)
         @(Get-PlaylistPlexItems "/playlists/$Id/items?includeGuids=1" | ForEach-Object { Convert-PlaylistMedia $_ })
@@ -193,12 +203,7 @@ try {
     $originalSignature = ($original.Key -join ',')
     $script:PlaylistSections = @((Invoke-PlaylistPlex '/library/sections').SelectNodes('Directory'))
     $library = @(Read-ManagedLibrary)
-    $shows = @()
-    foreach ($s in @($script:PlaylistSections | Where-Object { $_.GetAttribute('type') -eq 'show' })) {
-        foreach ($node in @(Get-PlaylistPlexItems ("/library/sections/{0}/all?type=2&includeGuids=1" -f $s.GetAttribute('key')) 'Directory')) {
-            $shows += Convert-PlaylistMedia $node $s.GetAttribute('key')
-        }
-    }
+    $shows = @(Read-ManagedShows)
     $state = $null
     if (Test-Path -LiteralPath $statePath) {
         $state = [IO.File]::ReadAllText($statePath) | ConvertFrom-Json
@@ -378,7 +383,9 @@ try {
                     # Plex section refresh is the recovery mechanism; do not
                     # search local roots for the item's former path.
                     $refreshedSections[$sectionId] = Update-PlaylistLibrarySection $sectionId
-                    if ($refreshedSections[$sectionId]) { $library = @(Read-ManagedLibrary) }
+                    # The refresh can bring back whole shows, so read both lists again.
+                    # An old show list would drop those shows from the roster.
+                    if ($refreshedSections[$sectionId]) { $library = @(Read-ManagedLibrary); $shows = @(Read-ManagedShows) }
                 }
                 if ($refreshedSections[$sectionId]) {
                     $matches = @(Get-PlaylistMediaMatches -Wanted $wanted -Library $library)
@@ -387,7 +394,8 @@ try {
             }
             if ($found) {
                 $recovered += $found
-                if ([string]$found.Key -cne [string]$wanted.Key -or (@($found.Paths) -join '|') -cne (@($wanted.Paths) -join '|')) {
+                if ([string]$found.Key -cne [string]$wanted.Key -or (@($found.Paths) -join '|') -cne (@($wanted.Paths) -join '|') -or
+                    [string]$found.ShowKey -cne [string]$wanted.ShowKey) {
                     $rebinding[[string]$wanted.Identity] = $found
                 }
                 if (-not (Test-PlaylistMediaPresent $found) -and $Apply) {
@@ -422,6 +430,7 @@ try {
                         $item.Ids = @($new.Ids)
                         $item.Paths = @($new.Paths)
                         $item.SectionId = $new.SectionId
+                        $item | Add-Member -NotePropertyName ShowKey -NotePropertyValue $new.ShowKey -Force
                     }
                     $item
                 })
@@ -441,6 +450,10 @@ try {
         }
         $state | Add-Member -NotePropertyName 'Missing' -NotePropertyValue @($stateMissing) -Force
         $state | Add-Member -NotePropertyName 'MissingHistory' -NotePropertyValue @($stateMissingHistory) -Force
+        $savedCursors = @{}
+        if ($state.Cursors -is [hashtable]) { $savedCursors = $state.Cursors }
+        elseif ($state.Cursors) { foreach ($p in $state.Cursors.PSObject.Properties) { $savedCursors[$p.Name] = [long]$p.Value } }
+        $state.Cursors = [pscustomobject](Sync-PlaylistCursors -Cursors $savedCursors -Queue @($state.BaseQueue) -Shows $shows -Missing $stateMissing)
         if ($Apply) {
             $ledgerSetting = $script:MissingLedgerLabel
             $ledgerPath = if ([IO.Path]::IsPathRooted($ledgerSetting)) { $ledgerSetting } else { Join-Path $PSScriptRoot $ledgerSetting }
@@ -588,11 +601,18 @@ try {
                 $preserveCursorIds = @($shows | Where-Object { [string]$_.Key -in $baseEpisodeShowKeys } | ForEach-Object Identity | Where-Object { $_ })
             }
         }
-        $newRounds = Get-PlaylistRounds -Shows $shows -Episodes $episodes -Original $original -Replacements @($script:PlaylistCfg.replacements) -TvStatus $status -Cursors $cursors -ActiveIds $activeIds -StartRound $cycleNumber -CycleConsumed $cycleConsumed -PreserveCursorIds $preserveCursorIds -QueueHistory @($state.BaseQueue)
+        # Shows that already have an episode in the unfinished cycle had their turn.
+        $savedCycles = Get-PlaylistProp $state 'EpisodeCycles'
+        $cycleShowKeys = @($state.BaseQueue | Where-Object { $_.Type -eq 'episode' -and [string](Get-PlaylistProp $savedCycles ([string]$_.Identity) '') -eq [string]$cycleNumber } | ForEach-Object { [string]$_.ShowKey })
+        $cycleShowIds = @($shows | Where-Object { [string]$_.Key -in $cycleShowKeys } | ForEach-Object Identity)
+        $newRounds = Get-PlaylistRounds -CycleShowIds $cycleShowIds -Shows $shows -Episodes $episodes -Original $original -Replacements @($script:PlaylistCfg.replacements) -TvStatus $status -Cursors $cursors -ActiveIds $activeIds -StartRound $cycleNumber -CycleConsumed $cycleConsumed -PreserveCursorIds $preserveCursorIds -QueueHistory @($state.BaseQueue)
         foreach ($reason in $newRounds.Stop) { Add-PlaylistAlert ('round-shortage-' + $reason.Split(':')[0]) $reason }
         foreach ($change in $newRounds.Replacements) {
             if (Get-PlaylistProp $change 'NewSeries' $false) {
                 Add-PlaylistAlert ('new-series-' + $change.To) ("Round $($change.Round): new Plex series '$($change.To)' admitted into a vacant rotation slot.")
+            }
+            elseif ($change.From -eq 'roster vacancy') {
+                Add-PlaylistAlert ('returned-series-' + $change.To) ("Round $($change.Round): '$($change.To)' returned to a vacant rotation slot and continues after its queued episodes.")
             }
             else { Add-PlaylistAlert ('replacement-' + $change.From) ("Round $($change.Round): $($change.From) replaced by $($change.To). Manual override: $($change.ManualOverride).") }
         }

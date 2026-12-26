@@ -190,8 +190,8 @@ Assert-Equal 'newest downloaded show replaces an ended active show despite stale
 Assert-True 'new show starts at its first downloaded unwatched episode' (@($newShowPlan.Rounds[1].Episodes | Where-Object Identity -eq 'newer-episode').Count -eq 1)
 Assert-Equal 'replacement keeps the active roster at 25 shows' @($newShowPlan.ActiveIds).Count 25
 
-# A vacant place is all a new Plex series needs. Shows that are still in the managed
-# queue but left the roster must not be silently re-added.
+# A vacant place is all a new Plex series needs. A show that left the roster returns only
+# when it has an episode after its queued ones.
 $newPlexSeries = Media 'show26new' 'show'; $newPlexSeries.AddedAt = 999
 $newPlexEpisodes = @(1..3 | ForEach-Object { Media ('new-series-e' + $_) 'episode' $_ $newPlexSeries.Key })
 $active24Ids = @($shows | Select-Object -First 24 | ForEach-Object Identity)
@@ -250,6 +250,34 @@ Assert-True 'two new shows complete the cycle and the next one starts' ($fillPla
 Assert-Equal 'the newly scheduled episode belongs to the new Plex series' $stuckCycle.Rounds[0].Episodes[0].Identity 'new-series-e1'
 Assert-Equal 'only the places still vacant need a new show' $mid.NeededShows 1
 Assert-Equal 'an admitted show lowers the need' $stuckCycle.NeededShows 1
+# Boiling Point and Timberlake (2026-12-26): Plex dropped and re-added both shows. One got
+# two turns in a cycle; the other lost its place and its next episode was never queued.
+$backEps = @(1..3 | ForEach-Object { Media ('alpha-new-e' + $_) 'episode' $_ $alphaNew.Key })
+$backAll = @($midEps | Where-Object ShowKey -ne $alphaNew.Key) + $backEps
+$backArgs = @{ Shows=$midShows; Episodes=$backAll; Original=@(); Replacements=@(); TvStatus=@{}; ActiveIds=$midActive; StartRound=9; CycleConsumed=$midConsumed }
+$back = Get-PlaylistRounds @backArgs -QueueHistory (@($midHistory) + @($backEps[0]))
+Assert-Equal 'a show with a queued episode returns to a vacant place with its next episode' (@($back.Rounds[0].Episodes.Identity) -join ',') 'alpha-new-e2'
+Assert-False 'a returning show is not announced as a new series' $back.Replacements[0].NewSeries
+$backTwice = Get-PlaylistRounds @backArgs -QueueHistory (@($midHistory) + @($backEps[0..1])) -CycleShowIds @($alphaNew.Identity)
+Assert-Equal 'a returning show never gets a second turn in the same cycle' @($backTwice.Rounds).Count 0
+Assert-True 'it takes its place in the roster again' ($alphaNew.Identity -in $backTwice.ActiveIds)
+Assert-True 'its turn in the cycle is remembered' ($alphaNew.Identity -in $backTwice.CycleConsumed)
+$subEps = @($episodes | Where-Object ShowKey -ne 'show01') + $backEps
+$subArgs = @{ Shows=(@($shows) + @($alphaNew)); Episodes=$subEps; Original=@(); Replacements=@(); TvStatus=$knownEnd; ActiveIds=@($shows.Identity); QueueHistory=@($backEps[0]) }
+$subTwice = Get-PlaylistRounds @subArgs -CycleShowIds @($alphaNew.Identity)
+Assert-False 'a show that had its turn cannot replace another one in the same cycle' ($alphaNew.Identity -in $subTwice.ActiveIds)
+$subNext = Get-PlaylistRounds @subArgs
+Assert-Equal 'a queued replacement continues with its next episode' (@($subNext.Rounds[0].Episodes | Where-Object ShowKey -eq $alphaNew.Key).Identity -join ',') 'alpha-new-e2'
+$fullCycle = Get-PlaylistRounds -Shows (@($shows) + @($alphaNew)) -Episodes $episodes -Original @() -Replacements @() -TvStatus @{} -ActiveIds @($shows.Identity) -CycleShowIds @($alphaNew.Identity)
+Assert-Equal 'a cycle never holds more than 25 shows' @($fullCycle.Rounds[0].Episodes).Count 24
+$syncShows = @((Media 'sync-a' 'show'),(Media 'sync-b' 'show'),(Media 'sync-c' 'show'))
+$syncQueue = @((Media 'sync-a4' 'episode' 4 'sync-a'),(Media 'sync-a5' 'episode' 5 'sync-a'),(Media 'sync-b1' 'episode' 1 'sync-b'))
+$synced = Sync-PlaylistCursors -Cursors @{ 'sync-a'=10006; 'sync-c'=20003 } -Queue $syncQueue -Shows $syncShows -Missing @((Media 'sync-b2' 'episode' 2 'sync-b'))
+Assert-Equal 'a position ahead of the queue goes back, so no episode is skipped' $synced['sync-a'] 10005
+Assert-Equal 'a lost position is rebuilt and counts a deferred episode' $synced['sync-b'] 10002
+Assert-Equal 'a show with nothing queued keeps its position' $synced['sync-c'] 20003
+Assert-True 'the show list is read again after a Plex refresh' ($managerSource.Contains('$library = @(Read-ManagedLibrary); $shows = @(Read-ManagedShows)'))
+Assert-True 'the manager tells the planner who is already in the unfinished cycle' ($managerSource.Contains('Get-PlaylistRounds -CycleShowIds $cycleShowIds'))
 $slotQueue = @((Media 'slot-episode-1' 'episode' 1 'show01'), (Media 'slot-missing-a'), (Media 'slot-episode-2' 'episode' 2 'show02'), (Media 'slot-missing-b'))
 $slotMovies = @($slotQueue | Where-Object Type -eq 'movie')
 $slotRepair = Replace-PlaylistMissingMovieSlots -Queue $slotQueue -MovieOrder $slotMovies -MissingIdentities @('slot-missing-a','slot-missing-b') -Replacements @((Media 'slot-replacement-a'),(Media 'slot-replacement-b'))
