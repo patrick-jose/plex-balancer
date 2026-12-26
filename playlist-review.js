@@ -96,9 +96,11 @@ const reviewOf = (prefix, ofMovies, changed) => {
   };
   const answers = [['Keep', 'keep'], [ofMovies ? 'Add to downloads' : 'Consider next', 'keep', true], ['Remove', 'remove'], ['Not sure', 'later']];
   for (const card of cards) {
-    card.querySelector('.choose').append(...answers.filter(a => !(a[2] && 'known' in card.dataset)).map(([label, choice, next]) => {
+    card.querySelector('.choose').append(...answers.map(([label, choice, next]) => {
       const node = button(label, shows.get(card.dataset.review).title, () => answer(choice, next));
       node.dataset.choice = next ? 'next' : choice;
+      // Shown but off, so the other answers keep their places.
+      node.disabled = !!next && 'known' in card.dataset;
       return node;
     }));
   }

@@ -87,6 +87,9 @@ try {
 
     Assert-True 'without the automatic sync the page offers the manual cleanup' ($text -match '</p><p><button type="button" class="drop" id="review-copy"')
     [IO.File]::WriteAllText((Join-Path $tmp 'justwatch-sync.json'), '{"LastSuccess":"2026-01-02T03:04:05","Error":""}')
+    Assert-Equal 'the text scrolls apart from the answers, which stay in one place' ([regex]::Matches($text, '<div class="what"><div class="about">(?:(?!</li>)[\s\S])*?</p>\s*</div><div class="acts choose"></div><div class="acts links">')).Count $r.Items.Count
+    Assert-True 'the row of links is as tall without any link' ($text.Contains('.review .links { min-height: 48px;'))
+
     Write-PlaylistDownloadList -Path $page -Review (& $review 60 60)
     $synced = [IO.File]::ReadAllText($page)
     Assert-True 'with it, removal needs no more steps' ($synced.Contains('Last synced: 2026-01-02 03:04.') -and $synced -match '<p hidden><button type="button" class="drop" id="review-copy"')

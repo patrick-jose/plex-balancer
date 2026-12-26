@@ -255,7 +255,7 @@ function Get-PlaylistReviewSection {
         $known = if ($item.InPlex) { 'Already in your Plex library' } elseif ($item.TmdbId -and $item.TmdbId -in $ConsideredIds) { if ($ofMovies) { 'Already in your download list' } else { 'Already in Shows to consider' } } else { '' }
         $image = [string](Get-PlaylistProp $item 'Poster' '')
         $glow = if ($image -match '^/[\w.-]+$') { " style=`"--poster:url('https://image.tmdb.org/t/p/w92$image')`"" } else { '' }
-        $html += "<li class=`"cand`" data-review=`"$(& $Encode $item.Id)`" tabindex=`"-1`" hidden data-year=`"$year`"$(if ($item.Outside) { if ($item.Brazil) { ' data-brazil' } else { ' data-popular' } })$(if ($ofMovies -and $known) { ' data-known' })$glow><div class=`"thumb`">$(& $Poster $image $item.Title 'w342')</div><div class=`"what`"><h3 class=`"title`">$(& $Encode $item.Title)</h3>"
+        $html += "<li class=`"cand`" data-review=`"$(& $Encode $item.Id)`" tabindex=`"-1`" hidden data-year=`"$year`"$(if ($item.Outside) { if ($item.Brazil) { ' data-brazil' } else { ' data-popular' } })$(if ($ofMovies -and $known) { ' data-known' })$glow><div class=`"thumb`">$(& $Poster $image $item.Title 'w342')</div><div class=`"what`"><div class=`"about`"><h3 class=`"title`">$(& $Encode $item.Title)</h3>"
         if (Get-PlaylistProp $item 'Original' '') { $html += "<span class=`"original`" dir=`"auto`">$(& $Encode $item.Original)</span>" }
         $html += "<p class=`"facts`">$(& $Encode $facts)</p><p class=`"facts`">$(& $Encode $length)</p>$people<div class=`"line`">$(& $Scores (Get-PlaylistProp $item 'Rating') $item.Title)$state</div>"
         if ($known) { $html += "<p class=`"known`">$known</p>" }
@@ -265,7 +265,7 @@ function Get-PlaylistReviewSection {
         $links = ''
         if (Get-PlaylistProp $item 'Trailer' '') { $links += "<a href=`"https://www.youtube.com/watch?v=$(& $Encode $item.Trailer)`" target=`"_blank`" rel=`"noopener noreferrer`" class=`"go`">Trailer</a>" }
         if ($item.Path -match '^/[\w/%.-]+$') { $links += "<a href=`"https://www.justwatch.com$($item.Path)`" target=`"_blank`" rel=`"noopener noreferrer`" class=`"go`">JustWatch</a>" }
-        $html += "<div class=`"acts choose`"></div><div class=`"acts links`">$links</div></div></li>"
+        $html += "</div><div class=`"acts choose`"></div><div class=`"acts links`">$links</div></div></li>"
     }
     $html += "</ul><div id=`"$id-done`" class=`"review-done`" tabindex=`"-1`" hidden>" + '<strong></strong><p></p><button type="button">Continue reviewing</button></div>'
     $html += "<p class=`"review-keys`"><button type=`"button`" class=`"drop`" id=`"$id-undo`" hidden>Undo</button><span class=`"date`">Keys: K keep, $(if ($ofMovies) { 'D add to downloads' } else { 'C consider next' }), R remove, N not sure, U undo</span></p>"
@@ -301,6 +301,9 @@ $script:PlaylistReviewStyle = @'
 .review { max-width: 900px; margin: 0 auto; }
 .review .cand { min-height: 420px; }
 .review .cand:focus, .review-done:focus { outline: none; }
+/* The answers stay in one place on every card: the text never stretches the card, it scrolls when it is too long. */
+.review .what { container-type: size; }
+.review .about { flex: 1 1 0; min-height: 0; overflow: hidden auto; scrollbar-width: thin; }
 .review .plot { -webkit-line-clamp: 5; }
 .known { margin-top: 12px !important; color: var(--accent); font-weight: 600; }
 .review .choose button { margin-left: 0; padding: 8px 20px; border-color: var(--line); border-radius: 20px; background: rgb(255 255 255 / .14); color: var(--text); font-weight: 600; }
@@ -308,7 +311,9 @@ $script:PlaylistReviewStyle = @'
 .review .choose button[data-choice=keep] { background: var(--fill); color: var(--on); }
 .review .choose button[data-choice=keep]:hover { background: var(--focus); }
 .review .choose button[data-choice=remove]:hover { background: #c72c05; }
-.review .links { margin-top: 0; padding-top: 12px; }
+.review .choose button:disabled { opacity: .4; pointer-events: none; }
+/* As tall without any link. */
+.review .links { min-height: 48px; margin-top: 0; padding-top: 12px; }
 .review .links .go { background: none; padding: 0 12px 0 0; font-weight: 400; text-decoration: underline; }
 .review-done { max-width: 900px; margin: 0 auto; padding: 40px 24px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; text-align: center; }
 .review-done strong { font: 600 25px/1.2 Bahnschrift, "Segoe UI", system-ui, sans-serif; }
@@ -333,7 +338,6 @@ $script:PlaylistReviewStyle = @'
   .review .scores i { font-size: 14px; }
   .review .cand .plot { margin-top: 24px; font-size: 20px; -webkit-line-clamp: 8; }
   /* Sized by the space beside the poster, so the four answers share one line. */
-  .review .what { container-type: inline-size; }
   .review .choose button { min-height: 52px; padding: 10px clamp(8px, 10cqi - 40px, 32px); border-radius: 26px; font-size: clamp(14px, 3.1cqi, 18px); white-space: nowrap; }
   .review .links .go { font-size: 16px; }
   .review-done { display: grid; align-content: center; justify-items: center; min-height: 672px; }
@@ -342,5 +346,5 @@ $script:PlaylistReviewStyle = @'
   .review-lists details:first-child summary { padding-top: 0; }
   .review-box .rows { max-height: 300px; scrollbar-width: thin; }
 }
-@media (max-width: 620px) { .review .cand { grid-template-columns: 96px minmax(0, 1fr); gap: 16px; padding: 16px; } .review-keys .date { display: none; } }
+@media (max-width: 620px) { .review .cand { grid-template-columns: 96px minmax(0, 1fr); gap: 16px; min-height: 560px; padding: 16px; } .review-keys .date { display: none; } }
 '@
