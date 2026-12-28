@@ -51,6 +51,7 @@ try {
     Assert-True 'large drives do not overflow' ($text -match 'title="56% used"' -and $text -match 'title="100% used"')
     Assert-True 'the movie list is summed up' ($text.Contains('Your list at a glance') -and $text.Contains('<strong>6 h</strong>') -and $text.Contains('Decades'))
     Assert-Equal 'each arrow leads to the next section, and the last has none' (@([regex]::Matches($text, 'class="down" href="([^"]+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') '#area-movies|#area-series'
+    Assert-Equal 'every section can be collapsed' ([regex]::Matches($text, '<button type="button" class="fold" aria-expanded="true">')).Count ([regex]::Matches($text, '<div class="area" ')).Count
     Assert-True 'no marker is left behind' (-not $text.Contains('<!--after'))
 
     # The forecast: 100 GB free, 250 needed, watching the playlist in order.

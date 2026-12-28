@@ -439,6 +439,9 @@ Each section is at least one screen tall, and the arrow at its end goes to the n
 1200 pixels wide the page scales itself, down to 70%, so that each section fits the screen. Shows to
 consider fill a screen of their own, below the episodes and the cycle.
 
+Click the title bar of a section to collapse or expand it. Each browser remembers its own choice, and a
+link to a collapsed section expands it.
+
 **Storage** is a dashboard (`playlist-storage.ps1`): when the light will turn green, what to watch
 next, what fills each drive, watched files still on disk, the movies waiting longest, what was added
 and removed in 30 days and the latest changes.

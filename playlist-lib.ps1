@@ -698,7 +698,7 @@ function Write-PlaylistDownloadList {
         starwars = '<path d="M12 3l2.6 5.8 6.4.7-4.8 4.2 1.4 6.3L12 16.8 6.4 20l1.4-6.3L3 9.5l6.4-.7z"/>'
     }
     $icon = { param($Area) "<svg viewBox=`"0 0 24 24`" aria-hidden=`"true`">$($areaIcons[$Area])</svg>" }
-    $openArea = { param($Area, $Name, $Id = "area-$Area") "<div class=`"area`" id=`"$Id`" data-area=`"$Area`" role=`"region`" aria-label=`"$Name`"><div class=`"area-name`">$(& $icon $Area)<h2>$Name</h2></div>" }
+    $openArea = { param($Area, $Name, $Id = "area-$Area") "<div class=`"area`" id=`"$Id`" data-area=`"$Area`" role=`"region`" aria-label=`"$Name`"><div class=`"area-name`">$(& $icon $Area)<h2><button type=`"button`" class=`"fold`" aria-expanded=`"true`">$Name<svg viewBox=`"0 0 24 24`" aria-hidden=`"true`"><path d=`"M5 9l7 7 7-7`"/></svg></button></h2></div>" }
     # The arrow to the next area is only known once all areas are.
     $closeArea = { param($Area) "<!--after $Area--></div>" }
 
@@ -857,7 +857,17 @@ header p, .head p, .date, .facts, footer { margin: 0; color: var(--muted); }
 .area { margin-bottom: 32px; padding: 0 24px 24px; background: #0000004d; border: 1px solid #ffffff0d; border-radius: 16px; scroll-margin-top: 16px; }
 .area-name svg, nav svg { color: var(--accent); }
 .area-name { display: flex; align-items: center; gap: 14px; margin: 0 -24px 24px; padding: 12px 24px; background: #00000099; border-radius: 15px 15px 0 0; }
-.area-name h2 { font-size: 30px; }
+.area-name h2 { flex: 1; font-size: 30px; }
+/* The whole bar folds its area, not only the name. */
+.area-name { position: relative; }
+.fold { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; padding: 0; border: 0; font: inherit; text-align: left; cursor: pointer; }
+.fold::after { content: ""; position: absolute; inset: 0; }
+.area-name:hover .fold { color: var(--accent); }
+.folded .fold svg { transform: rotate(-90deg); }
+.area.folded > :not(.area-name) { display: none !important; }
+.area.folded > .area-name { margin-bottom: 0; border-radius: 15px; }
+.first .area.folded, main > .area.folded { flex: none; min-height: 0; padding-bottom: 0; }
+.first:has(> .folded) { min-height: 0; }
 /* The review needs its script; without it there is nothing to show. */
 .area:has(> .review-box):not(:has(> .review-box:not([hidden]))) { display: none; }
 .area svg, nav svg { flex: none; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -1123,6 +1133,8 @@ footer p { margin: 0 0 4px; }
   };
   let file = online ? remote() : undefined, queue = Promise.resolve();
   const unsaved = document.getElementById('unsaved'), why = unsaved.querySelector('span'), saveNow = unsaved.querySelector('button');
+  // It must stay visible while the Movies area is folded.
+  document.querySelector('main').append(unsaved);
   const stores = {
     changes: { read, cutoff: edit.dataset.synced, write: list => { localStorage.setItem('plex-balancer-changes', JSON.stringify(list)); show(); } },
     shows: plexReview.shows, movies: plexReview.movies, starwars: plexStarWars.read && plexStarWars
@@ -1314,6 +1326,31 @@ footer p { margin: 0 0 4px; }
     if (waiting || file && await file.queryPermission({ mode: 'readwrite' }) === 'granted') queue = queue.then(save);
   });
 })();
+// The bar of an area folds it. This browser remembers which ones are folded.
+(() => {
+  const KEY = 'plex-balancer-folded', areas = [...document.querySelectorAll('.area')];
+  const fold = (area, folded) => {
+    area.classList.toggle('folded', folded);
+    area.querySelector('.fold').setAttribute('aria-expanded', !folded);
+  };
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
+  const set = (area, folded) => {
+    fold(area, folded);
+    const name = area.dataset.area;
+    localStorage.setItem(KEY, JSON.stringify([...load().filter(n => n !== name), ...folded ? [name] : []]));
+  };
+  const before = load();
+  for (const area of areas) {
+    fold(area, before.includes(area.dataset.area));
+    area.querySelector('.fold').onclick = () => set(area, !area.classList.contains('folded'));
+  }
+  // A link into a folded area opens it first.
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]'), target = link && document.getElementById(link.hash.slice(1));
+    const area = target && target.closest('.area.folded');
+    if (area) set(area, false);
+  });
+})();
 // From 1200px on, the page is scaled so that every area fits one screen: larger on a 4K screen, smaller
 // on a laptop. It needs 1700px of its own for the wide layout, and below 70% it would be hard to read.
 (() => {
@@ -1327,6 +1364,9 @@ footer p { margin: 0 0 4px; }
   const fit = () => {
     if (innerWidth < 1200) { main.style.zoom = ''; root.style.removeProperty('--screen'); return; }
     const LEAST = 0.7;
+    // Measured with every area open, so folding one never changes the scale of the others.
+    const folded = [...document.querySelectorAll('.folded')];
+    for (const area of folded) area.classList.remove('folded');
     let zoom = innerWidth >= 3000 ? 1.4 : Math.max(LEAST, Math.min(1, innerWidth / 1700));
     for (let tries = 0; tries < 6; tries++) {
       main.style.zoom = zoom;
@@ -1335,6 +1375,7 @@ footer p { margin: 0 0 4px; }
       if (tallest * zoom <= innerHeight + 2 || zoom === LEAST) break;
       zoom = Math.max(LEAST, innerHeight / tallest);
     }
+    for (const area of folded) area.classList.add('folded');
   };
   let wait;
   addEventListener('resize', () => { clearTimeout(wait); wait = setTimeout(fit, 150); });
