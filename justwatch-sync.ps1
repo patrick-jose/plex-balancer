@@ -4,12 +4,15 @@
 #   powershell -ExecutionPolicy Bypass -File .\justwatch-sync.ps1 -Setup             once, saves the JustWatch sign-in
 #   powershell -ExecutionPolicy Bypass -File .\justwatch-sync.ps1 -Force -Preview    show what would be removed
 #   powershell -ExecutionPolicy Bypass -File .\justwatch-sync.ps1 -Force             sync now
+#   powershell -ExecutionPolicy Bypass -File .\justwatch-sync.ps1 -Watched -Preview  show which watched episodes would be marked
+#   powershell -ExecutionPolicy Bypass -File .\justwatch-sync.ps1 -Watched           mark the episodes watched on Plex as seen
 #
 # watch.ps1 calls it every cycle; it acts when titles wait to be removed, or else about once a day.
+# After the playlist run it calls it again with -Watched, which asks JustWatch only about new episodes.
 # The sign-in stays in Windows Credential Manager. To undo the setup, delete
 # "plex-balancer-justwatch" there; signing out of JustWatch everywhere also ends it.
 [CmdletBinding()]
-param([switch]$Setup, [switch]$Force, [switch]$Preview, [int]$WaitSeconds = 480)
+param([switch]$Setup, [switch]$Force, [switch]$Preview, [switch]$Watched, [int]$WaitSeconds = 480)
 $ErrorActionPreference = 'Stop'
 $data = Join-Path $PSScriptRoot 'playlist-data'
 $python = Join-Path $data 'keep-venv\Scripts\python.exe'
@@ -20,6 +23,7 @@ if (-not $Setup) {
     $arguments = @($script, '--data', $data)
     if ($Force) { $arguments += '--force' }
     if ($Preview) { $arguments += '--preview' }
+    if ($Watched) { $arguments += '--watched' }
     & $python -B @arguments
     exit $LASTEXITCODE
 }

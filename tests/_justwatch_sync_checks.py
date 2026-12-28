@@ -12,7 +12,24 @@ with tempfile.TemporaryDirectory() as data:
     account, sent, broken = {f'ts{n}' for n in range(1, 61)}, [], {}
     films = {f'tm{n}': 1950 + n % 70 for n in range(1, 241)}
     justwatch_sync.PAGES_END = 150
+    episodes, asked = {}, []
     def ask(operation, query, variables):
+        if operation == 'GetPopularTitles' and variables['filter'].get('searchQuery'):
+            asked.append(variables['filter']['searchQuery'])
+            return {'popularTitles': {'edges': [{'node': {'id': i, 'content': {'title': 'Same name', 'externalIds': {'tmdbId': t}}}} for i, t in (('ts900', '1'), ('ts901', '77'), ('ts902', '78'))]}}
+        if operation == 'GetMarkAsSeenTitleSeasons':
+            show = variables['nodeId']
+            asked.append(show)
+            if broken.get('show') == show: raise RuntimeError('trouble with this show')
+            return {'node': {'id': show, 'seasons': [{'id': 'x', 'episodes': [
+                {'id': i, 'seenlistEntry': {'createdAt': 'x'} if on else None, 'content': {'title': t, 'seasonNumber': 1, 'episodeNumber': n}}
+                for i, (s, n, t, on) in episodes.items() if s == show]}]}}
+        if operation == 'SetInSeenlistBatch':
+            items = variables['input']['items']
+            sent.extend((operation, x['id'], x['state']) for x in items)
+            if not broken.get('unseen'):
+                for x in items: episodes[x['id']][3] = x['state']
+            return {'setInSeenlistBatch': {'titles': [{'id': x['id'], 'seenlistEntry': {'createdAt': 'x'} if episodes[x['id']][3] else None} for x in items]}}
         if operation == 'GetPopularTitles':
             home = 'productionCountries' in variables['filter']
             assert not home or variables['filter']['productionCountries'] == ['BR']
@@ -112,4 +129,34 @@ with tempfile.TemporaryDirectory() as data:
     def refused(): raise RuntimeError('JustWatch no longer accepts the saved sign-in: run justwatch-sync.ps1 -Setup again')
     code, out = run('--force', connect=refused)
     result['sign_in'] = code == 1 and '-Setup' in load('justwatch-movies-sync.json')['Error'] and '-Setup' in load('justwatch-sync.json')['Error']
+    def watched(*rows): save('watched-episodes.json', [dict(Id=f'plex://episode/{i}', Show='Same name', ShowTmdb=show, Season=1, Episode=n, Title=t) for i, show, n, t in rows])
+    def seen_now(): return {i for i, e in episodes.items() if e[3]}
+    episodes.update(a1=['ts901', 1, 'One', True], a2=['ts901', 2, 'Two (1)', False], a3=['ts901', 3, 'Four', False], a4=['ts901', 4, 'Three', False], a5=['ts901', 5, 'Five', False], b1=['ts902', 1, 'Other', False])
+    rows = [('1', '77', 1, 'One'), ('2', '77', 2, 'Two'), ('3', '77', 3, 'Three'), ('9', '77', 9, 'Not there'), ('x', '999', 1, 'No such show')]
+    result['watched_none'] = run('--watched') == (0, '') and not sent and not asked
+    watched(*rows)
+    code, out = run('--watched', '--preview')
+    result['watched_preview'] = code == 0 and not sent and out.count('would mark') == 2 and not load('justwatch-watched.json')['Done']
+    code, out = run('--watched')
+    # The right show by TMDb id, only unseen episodes, and by title where the numbers differ.
+    result['watched_marked'] = code == 0 and sent == [('SetInSeenlistBatch', 'a2', True), ('SetInSeenlistBatch', 'a4', True)] and seen_now() == {'a1', 'a2', 'a4'}
+    result['watched_absent'] = out.count('not on JustWatch') == 2
+    asked.clear()
+    result['watched_quiet'] = run('--watched') == (0, '') and not sent and not asked
+    episodes['a2'][3] = False
+    watched(*rows, ('5', '77', 5, 'Five'))
+    run('--watched')
+    result['watched_once'] = sent == [('SetInSeenlistBatch', 'a5', True)] and not episodes['a2'][3]
+    episodes['a6'] = ['ts901', 6, 'Six', False]
+    watched(('6', '77', 6, 'Six'), ('b', '78', 1, 'Other'))
+    broken['show'] = 'ts901'
+    code, out = run('--watched')
+    result['watched_trouble'] = code == 1 and 'b1' in seen_now() and 'trouble' in load('justwatch-watched.json')['Error'] and run('--watched') == (0, '')
+    broken.clear()
+    broken['unseen'] = True
+    code, out = run('--watched', '--force')
+    result['watched_unconfirmed'] = code == 1 and 'plex://episode/6' not in load('justwatch-watched.json')['Done']
+    broken.clear()
+    code, out = run('--watched', '--force')
+    result['watched_retry'] = code == 0 and 'a6' in seen_now() and not load('justwatch-watched.json')['Error']
 print(json.dumps(result))

@@ -1560,6 +1560,27 @@ function Get-PlaylistProviderId {
     return ''
 }
 
+function Update-PlaylistWatchedEpisodes {
+    # Every episode seen as watched, for justwatch_sync.py. Kept after its file, or the whole show, has left Plex.
+    param([object[]]$Watched = @(), [object[]]$Shows = @(), [string]$Path)
+    $known = [ordered]@{}
+    if (Test-Path -LiteralPath $Path) {
+        foreach ($entry in @([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json | ForEach-Object { $_ })) { $known[[string]$entry.Id] = $entry }
+    }
+    $before = $known.Count
+    $byKey = @{}; foreach ($show in $Shows) { $byKey[[string]$show.Key] = $show }
+    foreach ($item in $Watched) {
+        $id = [string](Get-PlaylistProp $item 'Identity' '')
+        # Before Plex has matched a file its identity is provisional.
+        if ((Get-PlaylistProp $item 'Type' '') -ne 'episode' -or $id -notlike 'plex://*' -or $known.Contains($id) -or [int]$item.Season -lt 1) { continue }
+        $show = $byKey[[string](Get-PlaylistProp $item 'ShowKey' '')]
+        $tmdb = if ($show) { Get-PlaylistProviderId $show 'tmdb' }
+        if (-not $tmdb) { continue }
+        $known[$id] = [pscustomobject]@{ Id = $id; Show = [string]$show.Title; ShowTmdb = [string]$tmdb; Season = [int]$item.Season; Episode = [int]$item.Episode; Title = [string]$item.Title }
+    }
+    if ($known.Count -ne $before) { Write-PlaylistJson -Path $Path -Value @($known.Values) }
+}
+
 function Get-PlaylistTvStatus {
     param($Show, [object[]]$Episodes, [long]$Anchor, [long]$DownloadAnchor = 0, [string[]]$WatchedEpisodeIds = @())
     $id = Get-PlaylistProviderId $Show 'tmdb'

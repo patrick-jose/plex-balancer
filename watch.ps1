@@ -442,6 +442,11 @@ while ($true) {
                     $pr = Invoke-Child -Script (Join-Path $PSScriptRoot 'playlist-manager.ps1') -ScriptArgs $playlistArgs -TimeoutSeconds 1500
                     foreach ($line in $pr.Output) { if ($line) { Write-WatchLog ("  playlist: $line") } }
                     if ($pr.TimedOut -or $pr.ExitCode -ne 0) { Write-WatchLog 'playlist maintenance did not finish successfully; saved intent is retained for retry' 'WARN' }
+                    if (-not $DryRun) {
+                        # The run above saved which episodes were watched; mark the new ones on JustWatch.
+                        $wr = Invoke-Child -Script (Join-Path $PSScriptRoot 'justwatch-sync.ps1') -ScriptArgs @('-Watched') -TimeoutSeconds 300
+                        foreach ($line in $wr.Output) { if ($line) { Write-WatchLog ("  justwatch: $line") } }
+                    }
                 }
             }
 

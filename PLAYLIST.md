@@ -567,6 +567,14 @@ copies the list, at least once a day. The first time it removes a single show an
 after the list confirms it. The sign-in stays in Windows Credential Manager as
 `plex-balancer-justwatch`; `justwatch-sync.json` notes the last sync and any error.
 
+Episodes watched on Plex are marked as seen on JustWatch too, so its "continue watching" page follows
+along. The manager saves them in `watched-episodes.json`, also after their file is deleted, and
+`justwatch-sync.ps1 -Watched` marks the new ones right after it, in the same hourly run. Shows are
+matched by TMDb id. Each episode is marked once and none is ever unmarked, so what you change by hand
+on JustWatch stays. `justwatch-watched.json` notes what is done, what JustWatch does not have (looked
+for again daily) and any error, which also becomes a playlist notification. Add `-Preview` to only
+see what would be marked.
+
 Without that setup, or while it fails, **Copy JustWatch cleanup** on the page copies the same script with the shows marked for removal:
 it asks how many to remove, stops at the first unexpected answer, and saves a fresh list. A
 removal stays under "Waiting to leave JustWatch" until a new list confirms it.

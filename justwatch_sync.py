@@ -1,7 +1,7 @@
 """Remove the shows and movies marked in the daily review from JustWatch, copy both lists, the most popular titles and the Brazilian ones. Run through justwatch-sync.ps1.
 
-Only titles whose newest answer is "remove" are removed, on the first run after it. Nothing is ever added. JustWatch has no public access to lists: this repeats the
-website's own requests, so JustWatch can break it.
+Only titles whose newest answer is "remove" are removed, on the first run after it. With --watched it instead marks the episodes watched on Plex as seen, and never
+unmarks any. JustWatch has no public access to lists: this repeats the website's own requests, so JustWatch can break it.
 """
 import argparse, datetime, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from keep_sync import read_json, write_text
@@ -56,6 +56,16 @@ KINDS = {
     'movies': {'list': 'justwatch-movies.json', 'review': 'review-movies.json', 'status': 'justwatch-movies-sync.json', 'id': r'tm\d+',
                'popular': 'justwatch-popular-movies.json', 'brazil': 'justwatch-brazil-movies.json', 'type': 'MOVIE'}}
 PAGES_END = 1900  # JustWatch refuses to page past about 2000 titles.
+EPISODES = '''query GetMarkAsSeenTitleSeasons($nodeId: ID!, $country: Country!, $language: Language!) {
+  node(id: $nodeId) { id ... on Show { seasons { id episodes {
+    id seenlistEntry { createdAt } content(country: $country, language: $language) { title seasonNumber episodeNumber }
+  } } } }
+}'''
+SEEN = '''mutation SetInSeenlistBatch($input: SetInSeenlistBatchInput!) {
+  setInSeenlistBatch(input: $input) { titles { id ... on Episode { seenlistEntry { createdAt } } } }
+}'''
+# Written by playlist-manager.ps1, and what became of each episode in it.
+WATCHED, WATCHED_STATUS = 'watched-episodes.json', 'justwatch-watched.json'
 
 
 def request(url, body, headers):
@@ -262,12 +272,106 @@ def sync(data, kind, status, preview, ask, pause):
     return lines
 
 
+def plain(title):
+    return re.sub(r'\W+', '', re.sub(r'\(\d+\)\s*$', '', title or '')).casefold()
+
+
+def find_show(ask, tmdb, title):
+    page = ask('GetPopularTitles', POPULAR, {'country': 'BR', 'language': 'en', 'first': 20, 'after': '',
+                                             'filter': {'objectTypes': ['SHOW'], 'searchQuery': title, 'includeTitlesWithoutUrl': True}})['popularTitles']
+    # The title only searches. The TMDb id decides, since many shows share a title.
+    return next((edge['node']['id'] for edge in page['edges'] if edge['node'].get('id') and record(edge['node'])['tmdbId'] == tmdb), None)
+
+
+def find_episode(listed, episode):
+    """The episode with the same number, unless its title belongs to one other episode: some shows are numbered differently."""
+    same = [e for e in listed if (e['content']['seasonNumber'], e['content']['episodeNumber']) == (episode['Season'], episode['Episode'])]
+    title = plain(episode['Title'])
+    if title and not any(plain(e['content']['title']) == title for e in same):
+        named = [e for e in listed if plain(e['content']['title']) == title]
+        if len(named) == 1:
+            return named[0]
+    return same[0] if len(same) == 1 else None
+
+
+def mark_watched(data, status, preview, ask, pause, now):
+    """Mark each episode watched on Plex once, so one unmarked on JustWatch by hand later stays unmarked."""
+    done, shows, absent = set(status.get('Done', [])), status.setdefault('Shows', {}), status.setdefault('Absent', {})
+    recent = (now - datetime.timedelta(hours=20)).isoformat()
+    waiting = {}
+    for e in read_json(os.path.join(data, WATCHED), []):
+        # What JustWatch does not have yet is looked for again once a day.
+        if e['Id'] not in done and absent.get(e['Id'], '') <= recent:
+            waiting.setdefault(e['ShowTmdb'], []).append(e)
+    lines, problems = [], []
+    for tmdb, episodes in waiting.items():
+        name = episodes[0]['Show']
+        try:
+            if tmdb not in shows:
+                found = find_show(ask, tmdb, name)
+                time.sleep(pause)
+                if found:
+                    shows[tmdb] = found
+            listed = []
+            if tmdb in shows:
+                node = ask('GetMarkAsSeenTitleSeasons', EPISODES, {'nodeId': shows[tmdb], 'country': 'BR', 'language': 'en'})['node']
+                listed = [e for season in (node or {}).get('seasons') or [] for e in season['episodes']]
+                time.sleep(pause)
+            pairs = [(e, find_episode(listed, e)) for e in episodes]
+            new = {there['id']: e for e, there in pairs if there and not there.get('seenlistEntry')}
+            if new and not preview:
+                answer = ask('SetInSeenlistBatch', SEEN, {'input': {'items': [{'id': i, 'state': True} for i in new], 'country': 'BR'}})
+                confirmed = {t['id'] for t in answer['setInSeenlistBatch']['titles'] if t.get('seenlistEntry')}
+                if set(new) - confirmed:
+                    raise RuntimeError(f'JustWatch did not mark every episode of {name}')
+                time.sleep(pause)
+            lines += [f"  {'would mark' if preview else 'marked'}: {name} S{e['Season']:02}E{e['Episode']:02} {e['Title']}" for e in new.values()]
+            for e, there in pairs:
+                if there:
+                    done.add(e['Id'])
+                    absent.pop(e['Id'], None)
+                else:
+                    if e['Id'] not in absent:
+                        lines.append(f"  not on JustWatch: {name} S{e['Season']:02}E{e['Episode']:02} {e['Title']}")
+                    absent[e['Id']] = now.isoformat()
+        except RuntimeError as problem:
+            # One show in trouble does not hold back the others, but without JustWatch there is no point in going on.
+            problems.append(problem)
+            if len(problems) == 3:
+                break
+    status['Done'] = sorted(done)
+    return lines, problems[0] if problems else None
+
+
+def run_watched(a, ask, pause):
+    path = os.path.join(a.data, WATCHED_STATUS)
+    now = datetime.datetime.now().replace(microsecond=0)
+    status = {}
+    try:
+        status = read_json(path, {})
+        if status.get('Error') and not a.force and not a.preview and now - datetime.datetime.fromisoformat(status['LastAttempt']) < datetime.timedelta(hours=4):
+            return 0
+        lines, problem = mark_watched(a.data, status, a.preview, ask, pause, now)
+    except Exception as e:
+        lines, problem = [], e
+    if lines:
+        print('\n'.join(['Watched episodes, preview:' if a.preview else 'Watched episodes:'] + lines))
+    if problem:
+        problem = (str(problem) if isinstance(problem, RuntimeError) else f'{type(problem).__name__}: {problem}')[:300]
+        print('Marking watched episodes failed: ' + problem)
+    if not a.preview:
+        status.update(LastAttempt=now.isoformat(), Error=problem or '')
+        write_text(path, json.dumps(status, indent=1))
+    return 1 if problem else 0
+
+
 def main(argv=None, open_justwatch=connect, pause=0.4):
     p = argparse.ArgumentParser()
     p.add_argument('--data', required=True)
     p.add_argument('--setup', action='store_true', help='reads the sign-in from standard input')
     p.add_argument('--force', action='store_true')
     p.add_argument('--preview', action='store_true')
+    p.add_argument('--watched', action='store_true', help='only marks the episodes watched on Plex')
     a = p.parse_args(argv)
     sys.stdout.reconfigure(encoding='utf-8')
     if a.setup:
@@ -284,6 +388,10 @@ def main(argv=None, open_justwatch=connect, pause=0.4):
                 status_path = os.path.join(a.data, files['status'])
                 status = read_json(status_path, {})
                 write_text(status_path, json.dumps({k: status[k] for k in ('Proven', 'Removed') if k in status} | {'Error': ''}, indent=2))
+            watched_path = os.path.join(a.data, WATCHED_STATUS)
+            watched = read_json(watched_path, {})
+            if watched:
+                write_text(watched_path, json.dumps({**watched, 'Error': ''}, indent=1))
             print(f'Done: signed in to JustWatch, {total} shows not started. The hourly run does the rest.')
             return 0
         except Exception as e:
@@ -296,6 +404,8 @@ def main(argv=None, open_justwatch=connect, pause=0.4):
         if not signed_in:
             signed_in.append(open_justwatch())
         return signed_in[0](*query)
+    if a.watched:
+        return run_watched(a, ask, pause)
     return max([run(kind, a, ask, pause) for kind in KINDS])
 
 

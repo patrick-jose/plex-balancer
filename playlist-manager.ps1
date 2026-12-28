@@ -574,6 +574,16 @@ try {
         $watchedSources += @($state.BaseQueue | Where-Object { $_.Watched })
         $watchedSources += @($state.Retired | ForEach-Object { $_.Item } | Where-Object { $_.Watched })
     }
+    # justwatch-sync.ps1 -Watched marks these as seen on JustWatch right after this run.
+    try {
+        Update-PlaylistWatchedEpisodes -Watched $watchedSources -Shows $shows -Path (Join-Path $script:PlaylistData 'watched-episodes.json')
+        $markPath = Join-Path $script:PlaylistData 'justwatch-watched.json'
+        if (Test-Path -LiteralPath $markPath) {
+            $markError = [string](Get-PlaylistProp ([IO.File]::ReadAllText($markPath) | ConvertFrom-Json) 'Error' '')
+            if ($markError) { Add-PlaylistAlert 'justwatch-watched' "Watched episodes are not being marked on JustWatch: $markError" }
+        }
+    }
+    catch { Write-Warning "Watched episodes were not saved for JustWatch: $($_.Exception.Message)" }
     # Durable manual overrides for episodes watched outside the current Plex
     # library (e.g. watched on another device before the file was retired).
     # These are private-config entries and are treated exactly like a watch
