@@ -315,6 +315,10 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .area > .board, .area > .review-box, .area > section:last-of-type:not(.review-box) { flex: 1 0 auto; }
 #shows { display: flex; flex-direction: column; }
 @media (min-width: 621px) { #shows .cands { flex: 1 1 0; min-height: 520px; overflow-y: auto; padding: 4px 12px 4px 4px; scrollbar-width: thin; align-content: start; grid-auto-rows: max-content; }
+  /* Below the episodes and the cycle, the shows to consider fill a screen of their own, with the arrow after them. */
+  section + #shows { min-height: calc(var(--screen) - 44px); margin-top: 32px; }
+  section + #shows:has(+ .down) { min-height: calc(var(--screen) - 104px); }
+  section + #shows > .head { margin-top: 0; }
   #later .rounds { max-height: 600px; overflow-y: auto; padding-right: 12px; scrollbar-width: thin; } }
 .review-box:not([hidden]) { display: flex; flex-direction: column; }
 .review:has(> .cand:not([hidden])) { display: grid; flex: 1; width: 100%; }

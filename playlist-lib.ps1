@@ -1318,6 +1318,12 @@ footer p { margin: 0 0 4px; }
 // on a laptop. It needs 1700px of its own for the wide layout, and below 70% it would be hard to read.
 (() => {
   const main = document.querySelector('main'), root = document.documentElement;
+  // The shows to consider have a screen of their own, so their area counts as two parts.
+  const own = document.querySelector('section + #shows');
+  const height = area => {
+    const above = own && area.contains(own) ? own.offsetTop - area.offsetTop : 0;
+    return Math.max(above, area.offsetHeight - above);
+  };
   const fit = () => {
     if (innerWidth < 1200) { main.style.zoom = ''; root.style.removeProperty('--screen'); return; }
     const LEAST = 0.7;
@@ -1325,7 +1331,7 @@ footer p { margin: 0 0 4px; }
     for (let tries = 0; tries < 6; tries++) {
       main.style.zoom = zoom;
       root.style.setProperty('--screen', innerHeight / zoom + 'px');
-      const tallest = Math.max(...[...document.querySelectorAll('.first, main > .area')].map(area => area.offsetHeight)) + 32;
+      const tallest = Math.max(...[...document.querySelectorAll('.first, main > .area')].map(height)) + 32;
       if (tallest * zoom <= innerHeight + 2 || zoom === LEAST) break;
       zoom = Math.max(LEAST, innerHeight / tallest);
     }

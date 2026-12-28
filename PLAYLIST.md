@@ -436,7 +436,8 @@ plain text. The page is made to be opened in a browser and reloads itself every 
 The page is titled "What to watch next". Under storage and that title come the daily review,
 movies, shows (episodes to download, the cycle, shows to consider) and Star Wars, in that order.
 Each section is at least one screen tall, and the arrow at its end goes to the next one. In windows from
-1200 pixels wide the page scales itself, down to 70%, so that each section fits the screen.
+1200 pixels wide the page scales itself, down to 70%, so that each section fits the screen. Shows to
+consider fill a screen of their own, below the episodes and the cycle.
 
 **Storage** is a dashboard (`playlist-storage.ps1`): when the light will turn green, what to watch
 next, what fills each drive, watched files still on disk, the movies waiting longest, what was added
