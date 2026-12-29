@@ -659,6 +659,15 @@ Assert-Equal 'behind-cursor download episodes keep their episode number' $tvBehi
 $tvWatched = Get-PlaylistTvStatus $behindShow @($behindLocal) 10003 10001 @('tmdb://982')
 Assert-Equal 'watched episode is not offered for download again' @($tvWatched.DownloadMissing).Count 1
 Assert-Equal 'unwatched behind-cursor episode remains downloadable' $tvWatched.DownloadMissing[0].Episode 1
+# Finishing a show must not list the seasons watched before it was in Plex.
+$seenLocal = Media 'seen-episode' 'episode' 2 $behindShow.Key; $seenLocal.Watched = $true
+Assert-Equal 'the download list starts at the first unwatched episode' (Get-PlaylistCollectionStart $behindShow @($seenLocal, $behindLocal) @($seenLocal)) 10003
+$afterSeen = Get-PlaylistCollectionStart $behindShow @($seenLocal) @($seenLocal)
+Assert-Equal 'with nothing unwatched it starts after the furthest watched' $afterSeen 10003
+$tvFinished = Get-PlaylistTvStatus $behindShow @($seenLocal) 10003 $afterSeen @('tmdb://982')
+Assert-Equal 'only later episodes of a watched show are offered' (@($tvFinished.DownloadMissing | ForEach-Object Episode) -join ',') '3'
+Assert-Equal 'a watched episode counts after its file is deleted' (Get-PlaylistCollectionStart $behindShow @() @($seenLocal)) 10003
+Assert-Equal 'a show never watched starts at its beginning' (Get-PlaylistCollectionStart $behindShow @() @()) 1
 $script:MetadataFails = $true
 $tv = Get-PlaylistTvStatus $providerShow @($localEpisode) 10001
 Assert-False 'provider failure never fabricates an ended decision' $tv.Ended
@@ -1249,6 +1258,7 @@ Assert-True 'manager excludes watched episodes from the download list' `
 Assert-True 'manager builds the download list from the cursor-independent missing set' `
     ($managerSource.Contains('$toDownload = @(Get-PlaylistProp $st ''DownloadMissing'' @($st.Missing))') -and
      $managerSource.Contains('$collectionAnchor = if ($seed.Count)') -and
+     $managerSource.Contains('Get-PlaylistCollectionStart -Show $show -Episodes $episodes -Watched $watchedSources') -and
      $managerSource.Contains('Get-PlaylistTvStatus $show $episodes $anchor $collectionAnchor'))
 Assert-True 'manager refreshes the short download checklist on normal runs only' `
     ($managerSource.Contains('Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems') -and

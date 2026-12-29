@@ -629,11 +629,7 @@ try {
             # The download list starts at the show's collection start and never moves
             # with the cursor, so aired episodes already passed in an earlier rotation
             # are still reported when their file goes missing.
-            $collectionAnchor = if ($seed.Count) { [long]$seed[0].Season * 10000 + $seed[0].Episode } else { 1 }
-            if (-not $seed.Count) {
-                $firstLocal = @($episodes | Where-Object { $_.ShowKey -eq $show.Key -and $_.Season -gt 0 -and -not $_.Watched } | Sort-Object Season, Episode | Select-Object -First 1)
-                if ($firstLocal.Count) { $collectionAnchor = [long]$firstLocal[0].Season * 10000 + $firstLocal[0].Episode }
-            }
+            $collectionAnchor = if ($seed.Count) { [long]$seed[0].Season * 10000 + $seed[0].Episode } else { Get-PlaylistCollectionStart -Show $show -Episodes $episodes -Watched $watchedSources }
             $st = Get-PlaylistTvStatus $show $episodes $anchor $collectionAnchor $watchedEpisodeIds
             $status[$show.Identity] = $st
             $toDownload = @(Get-PlaylistProp $st 'DownloadMissing' @($st.Missing))

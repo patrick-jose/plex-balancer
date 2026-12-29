@@ -1581,6 +1581,19 @@ function Update-PlaylistWatchedEpisodes {
     if ($known.Count -ne $before) { Write-PlaylistJson -Path $Path -Value @($known.Values) }
 }
 
+function Get-PlaylistCollectionStart {
+    # Where the download list of a show begins: its first unwatched episode in Plex. With none
+    # left, the one after the furthest watched, so finishing a show never lists its old seasons.
+    # Watched may also hold episodes whose file is already deleted.
+    param($Show, [object[]]$Episodes = @(), [object[]]$Watched = @())
+    $numbers = { param($Items) @($Items | Where-Object { $_ -and [string](Get-PlaylistProp $_ 'ShowKey' '') -eq [string]$Show.Key -and [int](Get-PlaylistProp $_ 'Season' 0) -gt 0 } | ForEach-Object { [long]$_.Season * 10000 + $_.Episode } | Sort-Object) }
+    $unwatched = @(& $numbers @($Episodes | Where-Object { $_ -and -not $_.Watched }))
+    if ($unwatched.Count) { return [long]$unwatched[0] }
+    $seen = @(& $numbers $Watched)
+    if ($seen.Count) { return [long]$seen[-1] + 1 }
+    return [long]1
+}
+
 function Get-PlaylistTvStatus {
     param($Show, [object[]]$Episodes, [long]$Anchor, [long]$DownloadAnchor = 0, [string[]]$WatchedEpisodeIds = @())
     $id = Get-PlaylistProviderId $Show 'tmdb'
