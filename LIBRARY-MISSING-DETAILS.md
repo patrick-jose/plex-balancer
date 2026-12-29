@@ -5,7 +5,7 @@ playlist-gap note about media that was missing from the local Plex library. For 
 "what do I download" checklist, open `LIBRARY-MANAGER.html` instead — the manager regenerates
 that file from TMDb plus the local library on every run.
 
-- **Last updated:** 2026-12-28 21:08 -03:00
+- **Last updated:** 2026-12-29 18:11 -03:00
 - **Source of truth:** Plex library `http://127.0.0.1:32400` (show leaves + file existence), `playlist-data/notifications.json` (TMDb release check), `logs/moves-*.jsonl` (balancer move outcomes).
 - **Companion:** `INCIDENT-move-failed-missing-files.md` (why files vanish after `move_failed`).
 
@@ -138,6 +138,8 @@ These left holes in the managed playlist but TMDb did not flag them as "released
 
 ### Auto-tracked resolved media
 
-_None._
+| Show | Episode | Missing since | Resolved | How |
+| --- | --- | --- | --- | --- |
+| Saturday Night Live | S52E06 November 14 - John Mulaney | 2026-12-28T22:19:49.9129014-03:00 | 2026-12-28T23:07:06.2514913-03:00 | Plex library item reappeared after refresh |
 
 <!-- playlist-manager:missing:end -->
