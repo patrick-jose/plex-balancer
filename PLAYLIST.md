@@ -325,6 +325,38 @@ story chronology and alternate cuts need explicit order/edition policy; do not
 pretend generic release-date sorting solves those cases. No automatic download
 or watched-file deletion is implemented or enabled.
 
+## Files kept ready to play
+
+`K:` reads a file at full speed for about six weeks after it was written, then at a few MB/s,
+which is too slow for a large film. `playlist-ready.ps1` moves such files to a fast drive before
+their turn. Settings are in `playlistReady` in the private config; `enabled` is false by default.
+
+- **What:** unwatched items among the first `positions` (10) of the managed playlist whose file has
+  been on one of the `sources` (`K:`) for `minDaysOnDrive` (40) days or more.
+- **Where to:** the first of `destinations` with room, leaving `keepFreeGB` free (1 GB if not set).
+  Items up to `lookAhead` (40) that fit nowhere are announced on the page and in `status.ps1`.
+  Nothing is ever deleted to make room.
+- **How:** the copy has a name Plex ignores and is compared by SHA256. It is then renamed, and the
+  original is deleted only once Plex lists both files on the same item; otherwise the copy is undone.
+  Copying pauses while something plays from the slow drive.
+- **Afterwards:** `playlist-data/ready.json` lists the moved files and the balancer leaves them alone
+  until they are watched or drop out of the first `lookAhead` items.
+
+The switch holds the balancer's lock, because `reconcile.ps1` removes one of any two equal files and
+the watched-file cleanup skips items with two paths. Never let either see both copies.
+
+It needs its own scheduled task: a copy can take hours and the hourly one is stopped after 30 minutes.
+
+```powershell
+.\playlist-ready.ps1          # preview
+.\playlist-ready.ps1 -Apply   # copy, when enabled
+
+$action = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PWD\playlist-ready.ps1`" -Apply"
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date.AddMinutes(35) -RepetitionInterval (New-TimeSpan -Hours 1)
+$options = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 12) -StartWhenAvailable
+Register-ScheduledTask -TaskName PlexPlaylistReady -Action $action -Trigger $trigger -Settings $options
+```
+
 ## TV status, missing episodes and notifications
 
 Use TMDb TV metadata and episode air dates, matched to Plex using external IDs,

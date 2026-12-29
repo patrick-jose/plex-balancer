@@ -551,6 +551,21 @@ function Test-Oversized {
     return (($SizeBytes / 1GB) -gt [double]$max)
 }
 
+# Files playlist-ready.ps1 put on a fast drive because they are about to be watched.
+# C: drains on every run, so without this they would be moved straight off again.
+# An unreadable list protects nothing: the worst case is one more move.
+function Get-ProtectedPaths {
+    param([string]$Path)
+    $paths = @{}
+    if (-not [System.IO.File]::Exists($Path)) { return $paths }
+    try {
+        $list = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        foreach ($entry in @(Get-Prop $list 'Protected' @())) { if ($entry -and $entry.Path) { $paths[([string]$entry.Path).ToLowerInvariant()] = $true } }
+    }
+    catch { Write-Warning "could not read $Path, so files kept ready for the playlist may be moved: $($_.Exception.Message)" }
+    return $paths
+}
+
 function Test-DestinationFree {
     param([string]$DestPath, [long]$SizeBytes)
     if (Test-Path -LiteralPath $DestPath) { return 'destination exists' }
@@ -1301,6 +1316,7 @@ foreach ($src in ($sources | Sort-Object Priority)) { $rank[$src.Letter] = $i; $
 $chain = @{}
 foreach ($src in $sources) { $chain[$src.Letter] = $src }
 
+$protectedPaths = Get-ProtectedPaths -Path (Join-Path $PSScriptRoot 'playlist-data\ready.json')
 $pool = @()
 foreach ($src in ($sources | Sort-Object Priority)) {
     Write-Host ("source {0}: {1:N1} GB free" -f $src.Letter, ($src.Stat.Free / $GB)) -ForegroundColor Cyan
@@ -1309,7 +1325,13 @@ foreach ($src in ($sources | Sort-Object Priority)) {
         Write-Host ("  skip (fresh)    [{0}] {1}  - {2}" -f $u.Drive, $u.Name, $u.Skip) -ForegroundColor DarkGray
         $skipped++
     }
-    $pool += @($here | Where-Object { -not $_.Skip })
+    foreach ($u in ($here | Where-Object { -not $_.Skip })) {
+        if ($protectedPaths.ContainsKey($u.Path.ToLowerInvariant())) {
+            Write-Host ("  skip (playlist) [{0}] {1}  - about to be watched" -f $u.Drive, $u.Name) -ForegroundColor DarkGray
+            $skipped++
+        }
+        else { $pool += $u }
+    }
 }
 $sizeKey = if ($order -eq 'largestFirst') { { -[double]$_.Size } } else { { [double]$_.Size } }
 # Oversized units go ahead of everything, C: included: room that a large film on

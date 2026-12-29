@@ -175,6 +175,7 @@ Skip reasons in the run output:
 | Reason | Meaning |
 |---|---|
 | `skip (cascade)` | Nothing downstream of this drive has room. |
+| `skip (playlist)` | Kept on a fast drive by `playlist-ready.ps1` because it is about to be watched. |
 | `skip (no demand)` | The parking lot was the only option, and nothing upstream is waiting for the room it would free. |
 
 Any *source* that declares no `priority` is likewise left unrestricted rather
@@ -547,6 +548,7 @@ Three outcomes the summary will not confuse with each other:
 
 | Suite | Covers |
 |---|---|
+| `tests\playlist-ready.ps1` | [Files kept ready to play](PLAYLIST.md#files-kept-ready-to-play): which files are moved, and that the original survives every failure. Uses temporary files and a pretend Plex. |
 | `tests\unit-size-limit.ps1` | The per-drive size limit: no files over 20 GB onto `K:`, and those already there leave first. |
 | `tests\cascade-direction.ps1` | Which directions the cascade allows, and that the parking lot does not slide to another drive when the last drive is absent. |
 | `tests\download-guard.ps1` | The [download guard](#the-download-guard): that a finished torrent still blocks, that a prefix is matched on a separator boundary, that the UTF-8 decode and multi-torrent parsing survive, and that an unreachable client falls back instead of failing open. Source checks cover the PID-based shutdown gate added after a startup race closed a Windows-started client on 2026-10-07; these checks do **not** simulate that race. Talks to `tests\_fake-qbittorrent.ps1`; never touches the real client. |

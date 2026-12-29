@@ -721,6 +721,14 @@ try {
     Add-PlaylistAlert 'cycle-progress' (Get-PlaylistCycleNotification -CycleNumber $newRounds.NextCycleNumber `
         -ConsumedCount @($newRounds.CycleConsumed).Count -CycleSize ([int]$script:PlaylistCfg.rotationSize))
     Add-PlaylistAlert 'episode-download-summary' (Get-PlaylistEpisodeAvailabilitySummary -TvStatus $status -NotChecked:$RecoverOnly)
+    # Written by playlist-ready.ps1: items coming up that are too slow to play from where they are.
+    $readyNotices = @()
+    $readyPath = Join-Path $script:PlaylistData 'ready.json'
+    if (Test-Path -LiteralPath $readyPath) {
+        try { $readyNotices = @(Get-PlaylistProp ([IO.File]::ReadAllText($readyPath, [Text.Encoding]::UTF8) | ConvertFrom-Json) 'Notices' @()) }
+        catch { Write-Warning "ready.json could not be read: $($_.Exception.Message)" }
+    }
+    for ($i = 0; $i -lt $readyNotices.Count; $i++) { Add-PlaylistAlert "playlist-ready-$($i + 1)" $readyNotices[$i] }
     $script:PlaylistAlerts['status-checked-at'] = (Get-Date).ToString('o')
 
     $alertPath = Join-Path $script:PlaylistData 'notifications.json'
@@ -856,7 +864,7 @@ try {
         # The page's Remove and Add buttons write here, and keep_sync.py applies it.
         $changesPath = Join-Path $script:PlaylistData 'page-changes.json'
         if (-not (Test-Path -LiteralPath $changesPath)) { [IO.File]::WriteAllText($changesPath, "{`"app`": `"plex-balancer`", `"changes`": []}`n") }
-        Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems `
+        Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems -Notices $readyNotices `
             -SearchUrl ([string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' '')) -Movies $wantedMovies -MovieNote $movieNote -Round $movieRound -Drives $driveSpace `
             -MovieStartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)) -SyncedChange $syncedChange -Shows $wantedShows -Review $review -MovieReview $movieReview -StarWars $starWars -Storage $storage `
             -Cycle ([pscustomobject]@{ Number = $newRounds.NextCycleNumber; Filled = @($newRounds.CycleConsumed).Count; Size = [int]$script:PlaylistCfg.rotationSize; Needed = [int](Get-PlaylistProp $newRounds 'NeededShows' 0) })

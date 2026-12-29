@@ -53,6 +53,16 @@
                                                 ]
                            }
                        ],
+    "playlistReady":  {
+                          "enabled":  false,
+                          "sources":  [ "K:" ],
+                          "destinations":  [ "C:", "H:", "D:", "F:", "G:" ],
+                          "positions":  10,
+                          "lookAhead":  40,
+                          "minDaysOnDrive":  40,
+                          "keepFreeGB":  { "C:": 5 },
+                          "maxHours":  10
+                      },
     "scanTimeoutSeconds":  120,
     "temporaryAbsenceHours": 48,
     "metadataCacheHours":  24,
