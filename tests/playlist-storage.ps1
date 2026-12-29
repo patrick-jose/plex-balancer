@@ -24,6 +24,9 @@ try {
         @{ at = (& $ago 2 1); event = 'vanished'; path = 'E:\Films\Gone.mkv'; size = 99GB; library = 'Films' }
         @{ at = (& $ago 1 1); event = 'vanished'; path = 'D:\Series\Some Show\S1\b.mkv'; size = 7GB; library = 'Series' }
         @{ at = (& $ago 1 2); event = 'appeared'; path = 'E:\Series\Some Show\S1\b.mkv'; size = 7GB; library = 'Series' }
+        @{ at = (& $ago 1 3); event = 'moved'; path = 'D:\Downloads\seen.mkv'; dest = 'D:\Films\seen.mkv'; size = 10GB; library = 'Films' }
+        @{ at = (& $ago 1 4); event = 'vanished'; path = 'D:\Downloads\a.mkv'; size = 5GB; library = 'Series' }
+        @{ at = (& $ago 1 5); event = 'appeared'; path = 'D:\Series\Some Show\S1\a.mkv'; size = 5GB; library = 'Series' }
         @{ at = (& $ago 60); event = 'vanished'; path = 'D:\Films\old.mkv'; size = 500GB; library = 'Films' })
     foreach ($line in $lines) { [IO.File]::AppendAllText((Join-Path $tmp "events-$(([datetime]$line.at).ToString('yyyyMM')).jsonl"), (ConvertTo-Json -InputObject $line -Compress) + "`n") }
     [IO.File]::AppendAllText((Join-Path $tmp "events-$((Get-Date).ToString('yyyyMM')).jsonl"), "{`"event`":`"moved`" broken`n")
@@ -39,6 +42,7 @@ try {
     Assert-Equal 'the first scan is not an addition, and a move is neither' (($s.Days | Measure-Object Added -Sum).Sum / 1GB) 40
     Assert-Equal 'removed files count once, and only those of the period' (($s.Days | Measure-Object Removed -Sum).Sum / 1GB) 99
     Assert-True 'a file gone here and new there is one move' (@($s.Recent | Where-Object Kind -eq 'moved').Count -eq 1 -and $s.Recent[0].From -eq 'D' -and $s.Recent[0].To -eq 'E')
+    Assert-Equal 'a move within one drive is not listed' @($s.Recent | Where-Object { $_.Kind -eq 'moved' -and $_.From -eq $_.To }).Count 0
 
     $page = Join-Path $tmp 'page.html'
     $drives = @([pscustomobject]@{ Letter = 'D'; Free = 900GB; Total = 2TB }, [pscustomobject]@{ Letter = 'E'; Free = 1GB; Total = 1TB })

@@ -75,8 +75,8 @@ function Get-PlaylistStorage {
         $day = $perDay[$entry.At.ToString('yyyy-MM-dd', $culture)]
         if ($day -and $entry.Kind -eq 'added') { $day.Added += $entry.Size } elseif ($day -and $entry.Kind -eq 'removed') { $day.Removed += $entry.Size }
     }
-    # Several episodes of a show handled together are one line.
-    $recent = @($events | Where-Object Kind | ForEach-Object {
+    # Several episodes of a show handled together are one line. A move within one drive changes no space, so it is left out.
+    $recent = @($events | Where-Object { $_.Kind -and -not ($_.Kind -eq 'moved' -and $_.Path.Substring(0, 1) -eq $_.Dest.Substring(0, 1)) } | ForEach-Object {
             $current = if ($_.Dest) { $_.Dest } else { $_.Path }
             $root = if ($current -match '^(?<root>.*?\\(Filmes|S.ries|Movies|Shows|TV Shows))\\') { $Matches.root } else { '' }
             $_ | Add-Member -NotePropertyName Name -NotePropertyValue (& $nameOf $current $root ($_.Library -in $showLibraries)) -PassThru
