@@ -1040,7 +1040,9 @@ footer p { margin: 0 0 4px; }
   .facts, .scores { font-size: 15px; }
   .cand .plot { font-size: 16px; }
 }
-/* 4K without Windows scaling: everything would be tiny. */
+/* Large screens without scaling, and 4K above all: everything would be tiny. --screen follows the same steps. */
+@media (min-width: 2000px) { main { zoom: 1.15; } }
+@media (min-width: 2300px) { main { zoom: 1.3; } }
 @media (min-width: 3000px) { main { zoom: 1.4; } }
 @media (max-width: 860px) { .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); } #find { margin-left: 0; width: 100%; } }
 @media (max-width: 620px) { main { padding: 16px 10px 32px; } .area { padding: 0 14px 16px; } .area-name { margin: 0 -14px 18px; padding: 10px 14px; } #adder { flex-wrap: wrap; margin-left: 0; } #later .rows li { display: flex; flex-wrap: wrap; } #later .thumb { width: 40px; } #later .what { flex: 1 1 calc(100% - 60px); } }

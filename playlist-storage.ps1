@@ -392,6 +392,8 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 @media (min-width: 760px) { .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash .tiles, .dash [data-panel=forecast], .dash [data-panel=recent] { grid-column: 1 / -1; } }
 @media (min-width: 1100px) {
   .dash { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto minmax(min-content, 1.15fr) minmax(230px, 1fr); }
+  /* The forecast is as tall as what it says; the lists below, which can always show more, take the rest. */
+  .dash:has([data-panel=forecast]) { grid-template-rows: auto auto minmax(340px, 1fr); }
   .dash [data-panel=forecast], .dash [data-panel=watched] { grid-column: span 2; }
   .dash [data-panel=recent] { grid-column: auto; }
   .dash .tiles { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)); }
@@ -400,9 +402,10 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
   .dash .tile strong { font-size: 28px; }
   /* As tall as the screen leaves them: these lists scroll by themselves. */
   .dash .bars, .dash .log { contain: size; }
-  /* What was watched and what waits the longest stand side by side. */
-  .dash [data-panel=watched] { display: grid; grid-template-rows: auto minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); column-gap: 32px; }
-  .dash .more-space { margin-top: 0; }
+  /* Two columns each, one list above the other: a short list of watched titles leaves no hole beside the long one. */
+  .dash [data-panel=watched] .bars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: space-between; gap: 9px 32px; }
+  .dash .log { justify-content: space-between; }
+  .dash [data-panel=watched] .bars:first-of-type:not(:last-child) { contain: none; }
   .first header { grid-template-columns: 1fr auto 1fr; align-items: center; justify-items: start; gap: 2px 24px; text-align: left; }
   .first header h1 { font-size: 34px; }
   .first header nav { grid-column: 3; grid-row: 1 / span 2; justify-self: end; justify-content: flex-end; margin: 0; }
@@ -413,7 +416,9 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
   main > .area { padding-bottom: 12px; }
   .area-name { margin-bottom: 20px; padding-top: 10px; padding-bottom: 10px; }
   .bars, .log { font-size: 15px; }
-  .bars .date, .log .date, .axis, .panel-head p { font-size: 13px; }
+  .bars .date, .log .date, .axis, .panel-head p, .basis, .up-text { font-size: 14px; }
+  .up-text h3 { font-size: 15px; }
+  .dash .drives .date { font-size: 14px; }
   .board { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
   #later .rounds { max-height: none; }
   /* What is coming stands beside the two cards, and the long list scrolls by itself. */
@@ -433,7 +438,8 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
   .review-box .rows { max-height: max(220px, calc(var(--screen) / 2 - 225px)); }
 }
 /* The page is enlarged here, so a screen holds fewer of its own pixels. */
-@media (min-width: 2300px) { .eras { columns: 4 480px; } }
+@media (min-width: 2000px) { :root { --screen: calc(100vh / 1.15); } }
+@media (min-width: 2300px) { :root { --screen: calc(100vh / 1.3); } .eras { columns: 4 480px; } }
 @media (min-width: 3000px) { :root { --screen: calc(100vh / 1.4); } }
 @media (max-width: 620px) { .first header .down { margin-top: 8px; } .tile, .dash .light { padding: 12px 14px; } }
 '@
