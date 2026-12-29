@@ -719,19 +719,35 @@ function Write-PlaylistDownloadList {
         $showWord = if ($groups.Count -eq 1) { 'show' } else { 'shows' }
         $summary = @("$($items.Count) $episodeWord across $($groups.Count) $showWord") + $summary
         $episodes += '<section id="episodes"><div class="head"><h2>Episodes to download</h2></div><div class="shows">'
+        $episodeRow = {
+            param($Item, $DateLabel)
+            $episode = 'S{0:00}E{1:00}' -f [int]$Item.Season, [int]$Item.Episode
+            $airDate = if ($Item.AirDate) { "<span class=`"date`">$DateLabel$(& $encode $Item.AirDate)</span>" } else { '' }
+            $url = Get-PlaylistSearchUrl -Template $SearchUrl -Show $Item.Show -Season $Item.Season -Episode $Item.Episode
+            "<li><div><b>$episode</b>$airDate$(& $scores (Get-PlaylistProp $Item 'Rating') $Item.Show)$(& $searchLink $url "$($Item.Show) $episode" 'go')</div></li>"
+        }
         foreach ($group in $groups) {
-            $episodes += "<section class=`"show`"><div class=`"thumb`">$(& $poster (Get-PlaylistProp $group.Group[0] 'Poster' '') $group.Name 'w185')</div><div><h2>$(& $encode $group.Name)</h2>$(& $scores (Get-PlaylistProp $group.Group[0] 'ShowRating') $group.Name)<ul>"
-            foreach ($item in $group.Group) {
-                $episode = 'S{0:00}E{1:00}' -f [int]$item.Season, [int]$item.Episode
-                $airDate = if ($item.AirDate) { "<span class=`"date`">aired $(& $encode $item.AirDate)</span>" } else { '' }
-                $url = Get-PlaylistSearchUrl -Template $SearchUrl -Show $item.Show -Season $item.Season -Episode $item.Episode
-                $row = "<b>$episode</b>$airDate$(& $scores (Get-PlaylistProp $item 'Rating') $item.Show)"
-                if ($url -match '^https?://') {
-                    $row += & $searchLink $url "$($item.Show) $episode" 'go'
-                }
-                $episodes += "<li><div>$row</div></li>"
+            $episodes += "<section class=`"show`"><div class=`"thumb`">$(& $poster (Get-PlaylistProp $group.Group[0] 'Poster' '') $group.Name 'w185')</div><div><h2>$(& $encode $group.Name)</h2>$(& $scores (Get-PlaylistProp $group.Group[0] 'ShowRating') $group.Name)"
+            if ($group.Count -le 6) {
+                $episodes[-1] += '<ul>'
+                foreach ($item in $group.Group) { $episodes += & $episodeRow $item 'aired ' }
+                $episodes += '</ul></div></section>'
+                continue
             }
-            $episodes += '</ul></div></section>'
+            # One row per season: a show with many missing episodes would stretch the area, and the
+            # page scales itself down until its tallest area fits the screen.
+            $seasons = @($group.Group | Group-Object { [int]$_.Season } | Sort-Object { [int]$_.Name })
+            $episodes += "<p class=`"facts`">$($group.Count) episodes in $($seasons.Count) $(if ($seasons.Count -eq 1) { 'season' } else { 'seasons' })</p></div><div class=`"seasons`">"
+            foreach ($season in $seasons) {
+                $number = [int]$season.Name
+                $label = if ($number) { "Season $number" } else { 'Specials' }
+                # Season 0 has no season search: the query would be the show's name alone.
+                $link = if ($number) { & $searchLink (Get-PlaylistSearchUrl -Template $SearchUrl -Show $group.Name -Season $number) "$($group.Name) season $number" 'go' }
+                $episodes += "<details name=`"$(& $encode $group.Name)`" data-season=`"$number`"><summary><strong>$label</strong><span class=`"date`">$($season.Count) $(if ($season.Count -eq 1) { 'episode' } else { 'episodes' })</span>$link</summary><ul>"
+                foreach ($item in $season.Group) { $episodes += & $episodeRow $item '' }
+                $episodes += '</ul></details>'
+            }
+            $episodes += '</div></section>'
         }
         $episodes += '</div></section>'
     }
@@ -909,6 +925,14 @@ nav svg { width: 18px; height: 18px; }
 .show .thumb { height: 108px; border-radius: 4px; overflow: hidden; background: var(--art); }
 .show li > * { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 6px 0; color: inherit; text-decoration: none; }
 .show .go { margin-left: auto; color: var(--accent); text-decoration: underline; }
+/* However many seasons there are, the card keeps its height and the list scrolls by itself. */
+.shows { align-items: start; }
+.seasons { grid-column: 1 / -1; max-height: 330px; overflow-y: auto; padding-right: 8px; scrollbar-width: thin; }
+.seasons summary { gap: 12px; padding: 9px 4px; }
+.seasons summary strong { min-width: 0; font-size: 16px; }
+.seasons summary::before { content: ""; flex: none; align-self: center; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.seasons [open] > summary::before { transform: rotate(45deg); }
+.seasons ul { padding: 0 4px 8px 23px; }
 #unsaved { position: fixed; z-index: 1; left: 50%; bottom: 16px; width: min(1080px, 100% - 40px); margin: 0; transform: translateX(-50%); background: var(--card); display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border: 1px solid var(--fill); border-radius: 8px; overflow-wrap: anywhere; }
 #unsaved .drop { flex: none; }
 #adder { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
@@ -1063,6 +1087,14 @@ footer p { margin: 0 0 4px; }
     let last = [];
     try { last = JSON.parse(sessionStorage.getItem('plex-balancer-shows')) || []; } catch { }
     arrange(...last);
+  }
+  // Seasons opened in the episode list stay open when the page reloads itself.
+  const seasons = [...document.querySelectorAll('.seasons details')], seasonKey = s => s.getAttribute('name') + '|' + s.dataset.season;
+  let openSeasons = [];
+  try { openSeasons = JSON.parse(sessionStorage.getItem('plex-balancer-seasons')) || []; } catch { }
+  for (const season of seasons) {
+    season.open = openSeasons.includes(seasonKey(season));
+    season.addEventListener('toggle', () => sessionStorage.setItem('plex-balancer-seasons', JSON.stringify(seasons.filter(s => s.open).map(seasonKey))));
   }
   const find = document.getElementById('find');
   if (find) {

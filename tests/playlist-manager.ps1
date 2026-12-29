@@ -1020,6 +1020,12 @@ try {
     $searchTemplate = 'https://example.com/?q={query}&x=a%20b'
     Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems $dlItems -SearchUrl $searchTemplate
     Assert-True 'download list links each episode to its search' ([IO.File]::ReadAllText($downloadTmp).Contains('<a href="https://example.com/?q=alpha%20show%20s01e04&amp;x=a%20b" target="_blank"'))
+    Assert-False 'a short episode list is not split into seasons' ([IO.File]::ReadAllText($downloadTmp).Contains('<div class="seasons">'))
+    $manyItems = @(foreach ($s in 10, 9) { foreach ($e in 1..5) { [pscustomobject]@{ Show='Long Show'; Season=$s; Episode=$e; AirDate='2020-01-01' } } })
+    Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems $manyItems -SearchUrl $searchTemplate
+    $manyText = [IO.File]::ReadAllText($downloadTmp)
+    Assert-Equal 'a long episode list folds into seasons in order' (@([regex]::Matches($manyText, '<details name="Long Show" data-season="(\d+)">') | ForEach-Object { $_.Groups[1].Value }) -join ',') '9,10'
+    Assert-True 'a folded season offers its own search and still lists each episode' ($manyText.Contains('?q=long%20show%20s09&amp;') -and $manyText.Contains('?q=long%20show%20s10e05&amp;') -and $manyText.Contains('10 episodes in 2 seasons'))
     Write-PlaylistDownloadList -Path $downloadTmp -DownloadItems @([pscustomobject]@{ Show='A & <b>B</b>'; Season=1; Episode=1; AirDate='' }) -SearchUrl 'javascript:{query}'
     $unsafeText = [IO.File]::ReadAllText($downloadTmp)
     Assert-True 'download page escapes titles and only links to web addresses' ($unsafeText.Contains('<h2>A &amp; &lt;b&gt;B&lt;/b&gt;</h2>') -and -not $unsafeText.Contains('javascript:'))

@@ -432,6 +432,8 @@ that list: a viewed item whose file was later retired is not offered for downloa
 Set `downloadSearchUrl` in the private config to turn each entry into a search link;
 `{query}` becomes the show and episode, such as `timberlake s01e04`. Leave it empty for
 plain text. The page is made to be opened in a browser and reloads itself every five minutes.
+A show with more than six episodes to download lists its seasons instead: each has its own search,
+and a click opens its episodes.
 
 The page is titled "What to watch next". Under storage and that title come the daily review,
 movies, shows (episodes to download, the cycle, shows to consider) and Star Wars, in that order.
