@@ -106,7 +106,7 @@ function Write-State {
 $script:stateStarted = (Get-Date).ToString('o')
 
 # StrictMode makes a missing property a hard error, and config entries are
-# deliberately sparse (only J: has maxUnitGB, only H: and J: are exempt from
+# deliberately sparse (only J: and K: have maxUnitGB, only H: and J: are exempt from
 # the headroom rule, only K: is both source and sink).
 function Get-Prop {
     param($Object, [string]$Name, $Default = $null)
@@ -534,6 +534,21 @@ function Test-UnitLocked {
         catch [System.UnauthorizedAccessException] { return $true }
     }
     return $false
+}
+
+# True when a unit is bigger than the maxUnitGB of the given drive. Asked twice:
+# of a destination, where it means "do not send it there", and of the drive the
+# unit already sits on, where it means "this should leave first".
+#
+# K: is why the second question exists. It is a slow, unreliable USB drive: on
+# 2026-12-28 a 36 GB film on it read at 6-9 MB/s with pauses of up to two seconds,
+# and would not play properly. Refusing new large files does nothing for the ones
+# already there.
+function Test-Oversized {
+    param([double]$SizeBytes, $DriveCfg)
+    $max = Get-Prop $DriveCfg 'maxUnitGB'
+    if (-not $max) { return $false }
+    return (($SizeBytes / 1GB) -gt [double]$max)
 }
 
 function Test-DestinationFree {
@@ -1297,7 +1312,12 @@ foreach ($src in ($sources | Sort-Object Priority)) {
     $pool += @($here | Where-Object { -not $_.Skip })
 }
 $sizeKey = if ($order -eq 'largestFirst') { { -[double]$_.Size } } else { { [double]$_.Size } }
-$pool = @($pool | Sort-Object @{e = { $rank[$_.Drive] } }, @{e = $sizeKey })
+# Oversized units go ahead of everything, C: included: room that a large film on
+# K: could use must not be spent on small files first. This only changes the order.
+# One that fits nowhere stays put and holds nothing else back.
+$evictKey = { if (Test-Oversized -SizeBytes $_.Size -DriveCfg $cfg.drives.($_.Drive)) { 0 } else { 1 } }
+$pool = @($pool | Sort-Object @{e = $evictKey }, @{e = { $rank[$_.Drive] } }, @{e = $sizeKey })
+$oversizedLeft = 0
 
 # Units turned away from a drive for want of space, per drive. The pool is walked
 # in cascade order, so by the time a middle drive reaches its own content every
@@ -1325,8 +1345,7 @@ foreach ($u in $pool) {
             $_.Letter -ne $u.Drive -and (Test-Shed -From $from -To $_ -Demand $demand)
         })
         foreach ($snk in ($forward | Sort-Object -Property Headroom)) {
-            $snkMaxUnit = Get-Prop $snk.Cfg 'maxUnitGB'
-            if ($snkMaxUnit -and ($u.Size / $GB) -gt $snkMaxUnit) { continue }
+            if (Test-Oversized -SizeBytes $u.Size -DriveCfg $snk.Cfg) { continue }
             if ($u.Size -gt $snk.Headroom) { $demand[$snk.Letter] = 1 + [int]$demand[$snk.Letter]; continue }
             # A copy needs slack beyond the file size. On a nearly-full volume
             # NTFS cannot place a file that nominally "fits", so the run fails
@@ -1353,6 +1372,7 @@ foreach ($u in $pool) {
             break
         }
         if (-not $target) {
+            if (Test-Oversized -SizeBytes $u.Size -DriveCfg $cfg.drives.($u.Drive)) { $oversizedLeft++ }
             # say why, so "no room" is distinguishable from "not worth the risk"
             # and from "the only drives with space are upstream"
             $biggest = ($sinks | ForEach-Object { $_.Stat.Free } | Measure-Object -Maximum).Maximum
@@ -1427,6 +1447,9 @@ Write-Host ''
 Write-Host ("planned: {0}   moved: {1}   skipped: {2}   log: {3}" -f $planned, $moved, $skipped, $logFile) -ForegroundColor Cyan
 if ($cascadeBlocked) {
     Write-Host ("{0} unit(s) had nowhere downstream in the chain with room - left where they are." -f $cascadeBlocked) -ForegroundColor DarkGray
+}
+if ($oversizedLeft) {
+    Write-Host ("{0} unit(s) are over the size limit of the drive they sit on (maxUnitGB) and no other drive can take them yet." -f $oversizedLeft) -ForegroundColor Yellow
 }
 if ($noDemand) {
     Write-Host ("{0} unit(s) could only have gone to the parking lot, and nothing upstream is waiting for the room, so they were left put." -f $noDemand) -ForegroundColor DarkGray

@@ -56,7 +56,7 @@ next one only when everything above it has been tried and nothing fit:
 | Drive | Role | Priority | Notes |
 |---|---|---|---|
 | C: | source | 1 | Download landing zone. Drains whenever any sink has room. **Never a sink** - see below. |
-| K: | source + sink | 2 | USB. Sheds what it cannot hold, and accepts down to **0.5% free** - the one sink that holds space back. |
+| K: | source + sink | 2 | USB. Sheds what it cannot hold, and accepts down to **0.5% free** - the one sink that holds space back. Max **20 GB** per file - see [Large files and K:](#large-files-and-k). |
 | D: | source + sink | 3 | Fills completely. Starts shedding once under 5% free. |
 | F: | source + sink | 4 | USB. Fills completely, then pushes to `G:`, `H:` and `J:`. |
 | G: | source + sink | 5 | Internal NVMe. Fills completely, then pushes to `H:` and `J:`. **The parking lot** - see below. |
@@ -156,6 +156,19 @@ still read every run, still pruned every run, and still documented as a protecti
 that no longer existed. It has been deleted rather than left dormant.
 
 The three files that were stuck on the ledger are free again.
+
+#### Large files and K:
+
+`K:` is slow and unreliable, so movies and episodes over **20 GB** do not belong
+on it (`maxUnitGB: 20`). On 2026-12-28 a 36 GB film there read at 6-9 MB/s with
+pauses of up to two seconds. The limit works both ways:
+
+- **Nothing over 20 GB is sent to `K:`.** If no other drive has room, the file
+  waits where it is.
+- **Files over 20 GB already on `K:` move first**, ahead of everything else,
+  `C:` included. The usual room rules still apply: `D:`, `F:` and `G:` need twice
+  the file's size free, `H:` only the size itself. One that fits nowhere stays on
+  `K:`, holds nothing else back, and is counted at the end of the run.
 
 Skip reasons in the run output:
 
@@ -534,6 +547,7 @@ Three outcomes the summary will not confuse with each other:
 
 | Suite | Covers |
 |---|---|
+| `tests\unit-size-limit.ps1` | The per-drive size limit: no files over 20 GB onto `K:`, and those already there leave first. |
 | `tests\cascade-direction.ps1` | Which directions the cascade allows, and that the parking lot does not slide to another drive when the last drive is absent. |
 | `tests\download-guard.ps1` | The [download guard](#the-download-guard): that a finished torrent still blocks, that a prefix is matched on a separator boundary, that the UTF-8 decode and multi-torrent parsing survive, and that an unreachable client falls back instead of failing open. Source checks cover the PID-based shutdown gate added after a startup race closed a Windows-started client on 2026-10-07; these checks do **not** simulate that race. Talks to `tests\_fake-qbittorrent.ps1`; never touches the real client. |
 | `tests\empty-source-folders.ps1` | After a verified move, empty source Season/Show folders are removed without deleting the library root, other episodes, hidden files, or folders outside that root; dry runs leave everything in place. Uses only temporary files. |
@@ -749,7 +763,7 @@ which reads as an idle balancer while 4.45 GB sits on screen. A drive below its
 target is not a sink at all. Check the TARGETS table in the run output before
 concluding a drive has no room: `at target` on a drive showing free space means
 exactly that.
-| `maxUnitGB` | J: | Largest single file J: will accept. |
+| `maxUnitGB` | J:, K: | Largest single file the drive will accept. On a source drive, files already over it are moved out first. |
 | `maxUnitPctOfFree` | – | Global only (50). A unit may not exceed this share of the destination's free space. Can also be set per drive, which overrides the global. |
 | `exemptHeadroomRule` | H:, J: | Disables the 50% rule on this drive. |
 

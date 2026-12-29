@@ -70,7 +70,8 @@
       "drain": "always",
       "alsoSink": true,
       "priority": 2,
-      "targetFreePct": 0.5
+      "targetFreePct": 0.5,
+      "maxUnitGB": 20
     },
     "D:": {
       "comment": "internal SATA - receives from C: and K:, fill to the brim, then cascades to F:, G:, H: and J:",
