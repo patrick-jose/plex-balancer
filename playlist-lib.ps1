@@ -919,7 +919,8 @@ nav svg { width: 18px; height: 18px; }
 .acts .go:hover { background: var(--focus); }
 .landed .art img { opacity: .45; }
 .landed .art::after { content: "\2713"; position: absolute; inset: 0; margin: auto; width: 56px; height: 56px; border-radius: 50%; background: var(--fill); color: var(--on); font: 700 30px/56px "Segoe UI", sans-serif; text-align: center; }
-.shows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+/* Wide enough for an episode with its date, score and search on one line. */
+.shows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 16px; }
 .show { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 16px; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
 .show h2 { font-size: 19px; margin-bottom: 4px; }
 .show .thumb { height: 108px; border-radius: 4px; overflow: hidden; background: var(--art); }
@@ -1034,6 +1035,10 @@ footer p { margin: 0 0 4px; }
   .light strong { font-size: 26px; }
   .drives { font-size: 16px; gap: 12px 32px; }
   .drives i { width: 168px; height: 12px; border-radius: 6px; }
+  /* A show with many episodes takes the whole row: its seasons stand beside the poster, their episodes in columns. */
+  .show:has(> .seasons) { grid-column: 1 / -1; grid-template-columns: 72px minmax(0, 260px) minmax(0, 1fr); gap: 16px 24px; }
+  .show > .seasons { grid-column: 3; max-height: 500px; }
+  .seasons ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 0 40px; }
   .cands { grid-template-columns: repeat(auto-fill, minmax(640px, 1fr)); gap: 28px; }
   .cand { grid-template-columns: 216px minmax(0, 1fr); gap: 32px; padding: 28px; }
   .cand h3 { font-size: 28px; }
