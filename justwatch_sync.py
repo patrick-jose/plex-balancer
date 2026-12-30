@@ -3,11 +3,11 @@
 Only titles whose newest answer is "remove" are removed, on the first run after it. With --watched it instead marks the episodes watched on Plex as seen, and never
 unmarks any. JustWatch has no public access to lists: this repeats the website's own requests, so JustWatch can break it.
 """
-import argparse, datetime, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
-from keep_sync import read_json, write_text
+import argparse, datetime, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+from keep_sync import browser_path, read_json, write_text
 
 SERVICE = 'plex-balancer-justwatch'
-MARK = 'plex-balancer-justwatch-signin'
+SITE = 'https://www.justwatch.com/'
 PER_RUN = 100
 WATCHLIST = 'mutation SetInWatchlist($input: SetInTitleListInput!) { setInWatchlistV2(input: $input) { title { id watchlistEntryV2 { createdAt } } } }'
 TRACKING = ('mutation setInTvShowTracking($input: SetInTitleListInput!) { setInTvShowTracking(input: $input) '
@@ -110,6 +110,42 @@ def connect(account=None):
             raise RuntimeError('JustWatch: ' + answer['errors'][0]['message'])
         return answer['data']
     return ask
+
+
+def sign_in(data):
+    """Let the user sign in, in a browser window of its own, and return the sign-in the website keeps there."""
+    profile = os.path.abspath(os.path.join(data, 'justwatch-browser'))
+    print('A separate browser window opens. Sign in to JustWatch there, then close that window.\n'
+          'Its sign-in stays in playlist-data\\justwatch-browser on this PC: never share or copy that folder.', flush=True)
+    subprocess.run([browser_path(), f'--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check', '--disable-background-mode', SITE + 'br'])
+    return read_sign_in(profile)
+
+
+def read_sign_in(profile):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as play:
+        browser = play.chromium.launch_persistent_context(profile, executable_path=browser_path(), headless=True)
+        try:
+            page = browser.pages[0] if browser.pages else browser.new_page()
+            # Only the browser's own storage is needed, so an empty page stands in for the website.
+            page.route('**/*', lambda route: route.fulfill(content_type='text/html', body=''))
+            page.goto(SITE)
+            user = page.evaluate('''async () => {
+                const name = 'firebaseLocalStorageDb';
+                if (!(await indexedDB.databases()).some(d => d.name === name)) return null;
+                const wait = r => new Promise((done, failed) => { r.onsuccess = () => done(r.result); r.onerror = () => failed(r.error); });
+                const db = await wait(indexedDB.open(name));
+                if (!db.objectStoreNames.contains('firebaseLocalStorage')) return null;
+                const all = await wait(db.transaction('firebaseLocalStorage').objectStore('firebaseLocalStorage').getAll());
+                const user = all.find(s => String(s.fbase_key).startsWith('firebase:authUser:'));
+                // JustWatch also gives visitors an account of their own, without any list.
+                return user && { key: user.fbase_key.split(':')[2], refresh: user.value.stsTokenManager.refreshToken, visitor: !!user.value.isAnonymous };
+            }''')
+        finally:
+            browser.close()
+    if not user or user.pop('visitor'):
+        raise RuntimeError('you were not signed in to JustWatch when the window closed. Nothing was saved')
+    return user
 
 
 def record(node):
@@ -368,7 +404,7 @@ def run_watched(a, ask, pause):
 def main(argv=None, open_justwatch=connect, pause=0.4):
     p = argparse.ArgumentParser()
     p.add_argument('--data', required=True)
-    p.add_argument('--setup', action='store_true', help='reads the sign-in from standard input')
+    p.add_argument('--setup', action='store_true', help='opens a browser window to sign in')
     p.add_argument('--force', action='store_true')
     p.add_argument('--preview', action='store_true')
     p.add_argument('--watched', action='store_true', help='only marks the episodes watched on Plex')
@@ -377,10 +413,8 @@ def main(argv=None, open_justwatch=connect, pause=0.4):
     if a.setup:
         try:
             import keyring
-            given = json.loads(sys.stdin.read().lstrip('\ufeff'))
-            if given.get('app') != MARK or not given.get('key') or not given.get('refresh'):
-                raise RuntimeError('that is not the sign-in copied by justwatch-signin.js')
-            account = {'key': given['key'], 'refresh': given['refresh']}
+            account = sign_in(a.data)
+
             total = open_justwatch(account)('GetTVShowTracking', LIST, {'country': 'BR', 'language': 'en', 'viewType': 'NOT_STARTED', 'first': 1, 'cursor': '',
                                                                        'filter': {'includeTitlesWithoutUrl': True}})['tvShowTracking']['totalCount']
             keyring.set_password(SERVICE, 'account', json.dumps(account))

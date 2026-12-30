@@ -605,7 +605,8 @@ console of the signed-in list (`justwatch.com/br/lists/tv-show-tracking`). It sa
 After `justwatch-sync.ps1 -Setup` once, none of that is needed: `justwatch_sync.py` runs before the
 manager, removes the marked shows from JustWatch on the next hourly run after the answer, and
 copies the list, at least once a day. The first time it removes a single show and goes on only
-after the list confirms it. The sign-in stays in Windows Credential Manager as
+after the list confirms it. The setup opens a browser window of its own: sign in to JustWatch there
+and close it (its profile is `playlist-data\justwatch-browser`; never share it). The sign-in stays in Windows Credential Manager as
 `plex-balancer-justwatch`; `justwatch-sync.json` notes the last sync and any error.
 
 Episodes watched on Plex are marked as seen on JustWatch too, so its "continue watching" page follows
