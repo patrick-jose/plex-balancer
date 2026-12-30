@@ -1406,12 +1406,16 @@ footer p { margin: 0 0 4px; }
     // Measured with every area open, so folding one never changes the scale of the others.
     const folded = [...document.querySelectorAll('.folded')];
     for (const area of folded) area.classList.remove('folded');
-    let zoom = innerWidth >= 3000 ? 1.4 : Math.max(LEAST, Math.min(1, innerWidth / 1700));
-    for (let tries = 0; tries < 6; tries++) {
-      main.style.zoom = zoom;
-      root.style.setProperty('--screen', innerHeight / zoom + 'px');
+    const start = innerWidth >= 3000 ? 1.4 : Math.max(LEAST, Math.min(1, innerWidth / 1700));
+    const scale = zoom => { main.style.zoom = zoom; root.style.setProperty('--screen', innerHeight / zoom + 'px'); };
+    let zoom = start, first = 0, excess = 0;
+    for (let tries = 0; tries < 12; tries++) {
+      scale(zoom);
       const tallest = Math.max(...[...document.querySelectorAll('.first, main > .area')].map(height)) + 32;
-      if (tallest * zoom <= innerHeight + 2 || zoom === LEAST) break;
+      excess = tallest - innerHeight / zoom;
+      if (excess * zoom <= 2) { excess = 0; break; }
+      first = first || excess;
+      if (zoom === LEAST) break;
       zoom = Math.max(LEAST, innerHeight / tallest);
     }
     for (const area of folded) area.classList.add('folded');
@@ -1427,6 +1431,9 @@ footer p { margin: 0 0 4px; }
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+    // An area that grows as fast as the screen never fits: a smaller page would only be harder to read. Judged at
+    // the end, since posters that grow a little with the screen take a few steps to fit.
+    if (excess > first / 2) scale(start);
 <meta name="theme-color" content="#1f1f1f">
 <title>What to watch next</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2032%2032%22%3E%3Cpath%20d=%22M10%202l6%206%206-6%22%20fill=%22none%22%20stroke=%22%23e5a00d%22%20stroke-width=%223%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3Crect%20x=%221%22%20y=%228%22%20width=%2230%22%20height=%2222%22%20rx=%225%22%20fill=%22%23e5a00d%22/%3E%3Cpath%20d=%22M16%2012v12M10.5%2018.5l5.5%205.5%205.5-5.5%22%20fill=%22none%22%20stroke=%22%231f2326%22%20stroke-width=%223.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E">

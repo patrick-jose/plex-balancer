@@ -38,18 +38,20 @@ try {
     Assert-True 'each drive knows its movies and shows' ($s.Drives['D'].Movies -eq 50GB -and $s.Drives['D'].Shows -eq 5GB -and $s.Drives['E'].Shows -eq 7GB)
     Assert-True 'a folder without punctuation is the same show' ($s.ShowCount -eq 1 -and $s.Recent[0].Name -eq 'Some: Show')
     Assert-Equal 'a file unknown to Plex gets a readable name' (@($s.Recent | Where-Object Kind -eq 'added')[0].Name) 'Big Film'
-    Assert-True 'watched files are counted' ($s.Watched -eq 10GB -and $s.TopWatched.Count -eq 1)
+    Assert-True 'a watched movie is not among those waiting' ('Seen <Film>' -notin @($s.Oldest | ForEach-Object Name))
     Assert-Equal 'the first scan is not an addition, and a move is neither' (($s.Days | Measure-Object Added -Sum).Sum / 1GB) 40
     Assert-Equal 'removed files count once, and only those of the period' (($s.Days | Measure-Object Removed -Sum).Sum / 1GB) 99
     Assert-True 'a file gone here and new there is one move' (@($s.Recent | Where-Object Kind -eq 'moved').Count -eq 1 -and $s.Recent[0].From -eq 'D' -and $s.Recent[0].To -eq 'E')
     Assert-Equal 'a move within one drive is not listed' @($s.Recent | Where-Object { $_.Kind -eq 'moved' -and $_.From -eq $_.To }).Count 0
 
     $page = Join-Path $tmp 'page.html'
+    $s.Recent[0].Name = 'Seen <Film>'
     $drives = @([pscustomobject]@{ Letter = 'D'; Free = 900GB; Total = 2TB }, [pscustomobject]@{ Letter = 'E'; Free = 1GB; Total = 1TB })
     $films = @(1..6 | ForEach-Object { [pscustomobject]@{ Title = "Film $_"; Id = "tmdb://$_"; Query = "Film $_"; Matched = $true; ReleaseDate = "20$($_)1-05-06"; Note = "Film $_"; Runtime = 60; Genres = 'Drama, Comedy'; Rating = [pscustomobject]@{ Imdb = '7.0' } } })
     Write-PlaylistDownloadList -Path $page -Drives $drives -Storage $s -Movies ([pscustomobject]@{ Missing = $films; Unreleased = 0 }) -DownloadItems @([pscustomobject]@{ Show = 'S'; Season = 1; Episode = 1; AirDate = '' })
     $text = [IO.File]::ReadAllText($page)
-    Assert-Equal 'the dashboard has all its panels' (@([regex]::Matches($text, 'data-panel="(\w+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') 'drives|recent|watched'
+    Assert-Equal 'the dashboard has all its panels' (@([regex]::Matches($text, 'data-panel="(\w+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') 'drives|recent|waiting'
+    Assert-True 'the page does not list what is watched and still here' (-not $text.Contains('already watched</span>') -and -not $text.Contains('Watched and still here'))
     Assert-True 'names are escaped' ($text.Contains('Seen &lt;Film&gt;') -and -not $text.Contains('Seen <Film>'))
     Assert-True 'moves say from where to where' ($text.Contains('Moved from <b class="drive" data-drive="D">D:</b> &rarr; <b class="drive" data-drive="E">E:</b>'))
     Assert-Equal 'a notice shows its drives the same way, but not a letter in a title' (Add-PlaylistDriveBadges 'Plan B: X is too slow to play from K:. Free 2 GB on C: first') 'Plan B: X is too slow to play from <b class="drive" data-drive="K">K:</b>. Free 2 GB on <b class="drive" data-drive="C">C:</b> first'

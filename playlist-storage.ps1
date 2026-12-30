@@ -32,7 +32,7 @@ function Get-PlaylistStorage {
         if ($IsShow -and $full) { return $full } else { return $plain.Trim() }
     }
 
-    $drives = @{}; $titles = @{}; $sizes = @{}; $files = 0; $bytes = 0L; $watched = 0L; $watchedFiles = 0; $start = ''
+    $drives = @{}; $titles = @{}; $sizes = @{}; $files = 0; $bytes = 0L; $start = ''
     foreach ($property in $index.Files.PSObject.Properties) {
         $file = $property.Value
         if (-not $start -or [string]::CompareOrdinal([string]$file.FirstSeen, $start) -lt 0) { $start = [string]$file.FirstSeen }
@@ -43,10 +43,10 @@ function Get-PlaylistStorage {
         if ($isShow) { $drives[$letter].Shows += $size } else { $drives[$letter].Movies += $size }
         $name = & $nameOf $file.Path $file.Root $isShow
         $key = "$isShow|$name"
-        if (-not $titles[$key]) { $titles[$key] = [pscustomobject]@{ Name = $name; IsShow = $isShow; Size = 0L; Files = 0; Watched = 0L; WatchedFiles = 0; Since = 0L } }
+        if (-not $titles[$key]) { $titles[$key] = [pscustomobject]@{ Name = $name; IsShow = $isShow; Size = 0L; Files = 0; Watched = 0L; Since = 0L } }
         $title = $titles[$key]; $title.Size += $size; $title.Files++; $files++; $bytes += $size
         if ($known[$file.Path]) { $title.Since = [long]$known[$file.Path].AddedAt }
-        if ($known[$file.Path] -and $known[$file.Path].Watched) { $title.Watched += $size; $title.WatchedFiles++; $watched += $size; $watchedFiles++ }
+        if ($known[$file.Path] -and $known[$file.Path].Watched) { $title.Watched += $size }
     }
 
     # The first scan ever saw every file as new; those are not additions.
@@ -86,10 +86,9 @@ function Get-PlaylistStorage {
         } | Sort-Object At -Descending | Select-Object -First (4 * $Top))
     $all = @($titles.Values)
     return [pscustomobject]@{
-        At = & $time $index.At; Files = $files; Size = $bytes; Watched = $watched; WatchedFiles = $watchedFiles; Drives = $drives
+        At = & $time $index.At; Files = $files; Size = $bytes; Drives = $drives
         MovieCount = @($all | Where-Object { -not $_.IsShow }).Count; ShowCount = @($all | Where-Object IsShow).Count
         MovieSize = [long](@($all | Where-Object { -not $_.IsShow }) | Measure-Object Size -Sum).Sum
-        TopWatched = @($all | Where-Object Watched | Sort-Object Watched -Descending | Select-Object -First $Top)
         # Movies still not watched after the longest time here.
         Oldest = @($all | Where-Object { -not $_.IsShow -and -not $_.Watched -and $_.Since } | Sort-Object Since | Select-Object -First $Top)
         Days = @($perDay.Values); Recent = $recent; Sizes = $sizes
@@ -255,12 +254,9 @@ function Get-PlaylistStorageSection {    # Signal is the traffic light, already 
     $freeAll = [double](@($known) | Measure-Object Free -Sum).Sum; $totalAll = [double](@($known) | Measure-Object Total -Sum).Sum
     $added = [double]($Storage.Days | Measure-Object Added -Sum).Sum; $removed = [double]($Storage.Days | Measure-Object Removed -Sum).Sum
     $tile = { param($Value, $Label, $About) "<div class=`"tile`"><strong>$Value</strong><span>$Label</span><span class=`"date`">$About</span></div>" }
-    $short = [math]::Max([double]0, [double]($StartGB * 1GB - $freeAll))
-    $enough = if (-not $Storage.Watched) { 'Nothing to clear yet' } elseif (-not $short) { 'Could be cleared for more space' } elseif ($Storage.Watched -ge $short) { "Clearing $(Format-PlaylistSize $short) of it starts the next round" } else { 'Not enough alone for the next round' }
     $html = "<section class=`"top dash`"><div class=`"tiles`">$Signal"
     if ($known.Count) { $html += & $tile (Format-PlaylistSize $(if ($freeAll -lt 1TB) { [math]::Floor($freeAll / 1GB) * 1GB } else { $freeAll })) 'free' "of $(Format-PlaylistSize $totalAll) on $(& $plural $known.Count 'drive')" }
     $html += & $tile (Format-PlaylistSize $Storage.Size) 'in the library' "$(& $plural $Storage.MovieCount 'movie'), $(& $plural $Storage.ShowCount 'show')"
-    $html += & $tile (Format-PlaylistSize $Storage.Watched) 'already watched' $enough
     $html += (& $tile "$(if ($added -ge $removed) { '+' } else { '&minus;' })$(Format-PlaylistSize ([math]::Abs($added - $removed)))" "in $($Storage.Days.Count) days" "$(Format-PlaylistSize $added) added, $(Format-PlaylistSize $removed) removed") + '</div>'
 
     $forecast = Get-PlaylistProp $Storage 'Forecast'
@@ -273,10 +269,7 @@ function Get-PlaylistStorageSection {    # Signal is the traffic light, already 
     })
     $html += & $panel 'recent' 'Latest changes' "Files checked $($Storage.At.ToString('d MMM HH:mm', $culture))" $(if ($lines) { "<div class=`"log-box`"><ol class=`"log`">$lines</ol></div>" } else { '<p class="date">Nothing changed lately.</p>' })
 
-    $oldest = if ($Storage.TopWatched.Count -lt 6 -and $Storage.Oldest.Count) {
-        '<div class="panel-head more-space"><h3>Waiting the longest</h3><p>Movies not watched yet</p></div>' + (& $bars $Storage.Oldest 'Size' 'movies' { param($t) 'here since ' + [DateTimeOffset]::FromUnixTimeSeconds($t.Since).LocalDateTime.ToString('MMM yyyy', $culture) })
-    }
-    $html += & $panel 'watched' 'Watched and still here' 'What you could delete first' $(if ($Storage.TopWatched.Count) { & $bars $Storage.TopWatched 'Watched' 'shows' { param($t) if ($t.IsShow) { "$($t.WatchedFiles) of $(& $plural $t.Files 'episode')" } else { 'Movie' } } } else { '<p class="date">Nothing watched takes up space.</p>' }; $oldest)
+    $html += & $panel 'waiting' 'Waiting the longest' 'Movies not watched yet' $(if ($Storage.Oldest.Count) { & $bars $Storage.Oldest 'Size' 'movies' { param($t) 'here since ' + [DateTimeOffset]::FromUnixTimeSeconds($t.Since).LocalDateTime.ToString('MMM yyyy', $culture) } } else { '<p class="date">No movie is waiting.</p>' })
     return $html + '</section>'
 }
 
@@ -364,7 +357,12 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .panel-head h3 { margin: 0; font: 600 19px/1.3 Bahnschrift, "Segoe UI", system-ui, sans-serif; }
 .panel-head p { margin: 0; color: var(--muted); font-size: 13px; }
 .dash .drives { flex: 1; display: flex; flex-direction: column; flex-wrap: nowrap; justify-content: space-between; gap: 8px; }
-.dash .drives li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
+/* The free space never wraps, whatever font the computer has: the details beside it get smaller, then shorter. */
+.dash .drives { container-type: inline-size; }
+.dash .drives li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 2px 12px; }
+.dash .drives li > span { white-space: nowrap; }
+.dash .drives .date { display: flex; justify-content: flex-end; white-space: pre; }
+.dash .drives .detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dash .drives i { grid-column: 1 / -1; grid-row: 2; display: flex; width: 100%; height: 12px; margin: 0; border-radius: 6px; }
 .dash .drives u { height: 100%; border-radius: 0; }
 .dash .drives .is-movies { background: var(--fill); }
@@ -380,8 +378,6 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .bars i { grid-column: 1; align-self: center; display: flex; height: 8px; border-radius: 4px; background: #ffffff12; overflow: hidden; }
 .bars strong, .log strong { text-align: right; }
 .bars u { height: 100%; }
-[data-panel=watched] .bars:first-of-type:not(:last-child) { flex: none; min-height: 0; }
-.more-space { margin-top: 16px; }
 .bars .date { font-size: 12px; text-align: right; }
 .bars.slim { min-height: 0; justify-content: space-between; }
 .bars.slim li { grid-template-columns: 120px minmax(0, 1fr) 32px; align-items: center; }
@@ -411,7 +407,7 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .log [data-kind=moved] { border-color: #15a9fc; }
 .axis { display: flex; justify-content: space-between; margin: 6px 0 0; font-size: 12px; }
 .glance .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; margin-top: 16px; }
-@media (min-width: 760px) { .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash .tiles, .dash [data-panel=forecast], .dash [data-panel=watched] { grid-column: 1 / -1; } }
+@media (min-width: 760px) { .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash .tiles, .dash [data-panel=forecast], .dash [data-panel=waiting] { grid-column: 1 / -1; } }
 /* Only the wide layout has room for the older changes. */
 @media (max-width: 1099px) { .log li:nth-child(n+13) { display: none; } }
 @media (min-width: 1100px) {
@@ -426,8 +422,8 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
   .dash .up li { grid-template-columns: 72px minmax(0, 1fr); }
   .dash .drives i { height: 14px; border-radius: 7px; }
   .dash [data-panel=forecast], .dash [data-panel=recent] { grid-column: span 2; }
-  .dash [data-panel=watched] { grid-column: auto; }
-  .dash .tiles { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)); }
+  .dash [data-panel=waiting] { grid-column: auto; }
+  .dash .tiles { display: grid; grid-template-columns: 2fr repeat(3, minmax(0, 1fr)); }
   .dash .tile, .dash .light { padding: 12px 18px; }
   .dash .tile .date { font-size: 14px; }
   .dash .tile strong { font-size: 28px; }
@@ -438,9 +434,6 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
   .dash .log { --columns: 3; position: absolute; inset: 0; display: grid; grid-auto-flow: column; grid-template-rows: repeat(auto-fill, minmax(44px, 1fr)); grid-auto-columns: calc((100% - (var(--columns) - 1) * 24px) / var(--columns)); align-items: center; gap: 6px 24px; min-height: 0; padding: 0; overflow: auto hidden; }
   @container (max-width: 800px) { .dash .log { --columns: 2; } }
   @container (min-width: 1190px) { .dash .log { --columns: 4; } }
-  /* Two lists share the narrow place: the watched titles take what they need, but leave room for the other list. */
-  .dash [data-panel=watched] .bars { min-height: 90px; }
-  .dash [data-panel=watched] .bars:first-of-type:not(:last-child) { flex: 0 1 auto; contain: none; }
   .first header { grid-template-columns: 1fr auto 1fr; align-items: center; justify-items: start; gap: 2px 24px; text-align: left; }
   .first header h1 { font-size: 34px; }
   .first header nav { grid-column: 3; grid-row: 1 / span 2; justify-self: end; justify-content: flex-end; margin: 0; }
@@ -453,7 +446,7 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
   .bars, .log { font-size: 15px; }
   .bars .date, .log .date, .axis, .panel-head p, .basis, .up-text { font-size: 14px; }
   .up-text h3 { font-size: 15px; }
-  .dash .drives .date { font-size: 14px; }
+  .dash .drives .date { font-size: clamp(11px, 2.7cqi, 14px); }
   .board { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
   #later .rounds { max-height: none; }
   /* What is coming stands beside the two cards, and the long list scrolls by itself. */
@@ -469,7 +462,8 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
   .review-box:not([hidden]) { display: grid; grid-template-rows: auto 1fr auto; }
   .review-box > .review, .review-box > .review-done { grid-row: 2; }
   .review-box > .review-keys { grid-row: 3; margin-bottom: 0; }
-  .review-box > .review-lists { grid-row: 2 / span 2; }
+  /* As tall as the card beside them: a longer notice scrolls here instead of making the whole page smaller to fit. */
+  .review-box > .review-lists { grid-row: 2 / span 2; contain: size; overflow-y: auto; scrollbar-width: thin; }
   .review-box .rows { max-height: max(220px, calc(var(--screen) / 2 - 225px)); }
 }
 /* The posters of what is next grow with the height a screen has to spare: the dashboard needs about 1140px of it.
