@@ -104,6 +104,17 @@ function Format-PlaylistSize {
     return ($Bytes / 1GB).ToString('0', $culture) + ' GB'
 }
 
+function Get-PlaylistDriveBadge {
+    param([string]$Letter)
+    return "<b class=`"drive`" data-drive=`"$Letter`">${Letter}:</b>"
+}
+
+function Add-PlaylistDriveBadges {
+    # For a sentence that is already HTML. Only a letter after one of these words is a drive: a title can hold 'B:' too.
+    param([string]$Html)
+    return [regex]::Replace($Html, '(?<=\b(?:from|on|off) )([A-Z]):(?![\w\\/])', { param($Match) Get-PlaylistDriveBadge $Match.Groups[1].Value })
+}
+
 function Get-PlaylistForecast {
     # When watching the playlist in its order frees enough space for the next round of movies. Watched files are
     # deleted by the playlist run, so each title gives back its size. Retirements are those past deletions: they
@@ -224,7 +235,7 @@ function Get-PlaylistStorageSection {    # Signal is the traffic light, already 
                 $bar = "<u class=`"is-movies`" style=`"width:$(& $width $movies $_.Total)%`"></u><u class=`"is-shows`" style=`"width:$(& $width $shows $_.Total)%`"></u><u class=`"is-other`" style=`"width:$(& $width $other $_.Total)%`"></u>"
                 $note = "<span class=`"detail`">" + "movies $(Format-PlaylistSize $movies), shows $(Format-PlaylistSize $shows), other $(Format-PlaylistSize $other), </span>of $(Format-PlaylistSize $_.Total)"
             }
-            "<li data-level=`"$level`" title=`"$used% used`"><span>$($_.Letter): <strong>$free</strong> free</span><i>$bar</i><span class=`"date`">$note</span></li>"
+            "<li data-level=`"$level`" title=`"$used% used`"><span>$(Get-PlaylistDriveBadge $_.Letter) <strong>$free</strong> free</span><i>$bar</i><span class=`"date`">$note</span></li>"
         })) + '</ul>'
     }
     if (-not $Storage) { return "<section class=`"top`">$Signal$space</section>" }
@@ -256,7 +267,7 @@ function Get-PlaylistStorageSection {    # Signal is the traffic light, already 
     if ($forecast) { $html += Get-PlaylistForecastPanel -Forecast $forecast -Added $added -Encode $Encode -Poster $Poster }
     $html += & $panel 'drives' 'Drives' (($dot -f 'movies', 'Movies') + ($dot -f 'shows', 'Shows') + ($dot -f 'other', 'Other files') + ($dot -f 'free', 'Free')) $space
     $lines = -join @($Storage.Recent | ForEach-Object {
-        $what = if ($_.Kind -eq 'moved') { "Moved from $($_.From): to $($_.To):" } elseif ($_.Kind -eq 'added') { "Added on $($_.From):" } else { "Removed from $($_.From):" }
+        $what = if ($_.Kind -eq 'moved') { "Moved from $(Get-PlaylistDriveBadge $_.From) &rarr; $(Get-PlaylistDriveBadge $_.To)" } elseif ($_.Kind -eq 'added') { "Added on $(Get-PlaylistDriveBadge $_.From)" } else { "Removed from $(Get-PlaylistDriveBadge $_.From)" }
         if ($_.Files -gt 1) { $what += ", $($_.Files) files" }
         "<li data-kind=`"$($_.Kind)`"><span class=`"label`">$(& $Encode $_.Name)</span><strong>$(Format-PlaylistSize $_.Size)</strong><span class=`"date`">$what</span><span class=`"date`">$($_.At.ToString('d MMM HH:mm', $culture))</span></li>"
     })
@@ -333,6 +344,16 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .is-free { background: var(--line); }
 .key { display: inline-block; width: 10px; height: 10px; margin: 0 6px 0 14px; border-radius: 3px; }
 .key:first-child { margin-left: 0; }
+/* A drive has the same color wherever it is named. None of them is a color that already means something here. */
+.drive { padding: 0 5px; border-radius: 5px; background: #c9ced6; color: #1c1c1c; font-weight: 700; }
+.drive[data-drive=C] { background: #b69cff; }
+.drive[data-drive=D] { background: #ff8ccb; }
+.drive[data-drive=E] { background: #f3ef7d; }
+.drive[data-drive=F] { background: #35e0d0; }
+.drive[data-drive=G] { background: #c0e34a; }
+.drive[data-drive=H] { background: #ffb08a; }
+.drive[data-drive=J] { background: #f2f2f2; }
+.drive[data-drive=K] { background: #8f5a2e; color: #fff; }
 .dash { flex: 1; display: grid; align-items: stretch; gap: 16px; }
 .tiles { display: flex; flex-wrap: wrap; gap: 16px; }
 .tile, .dash .light { flex: 1 1 170px; display: flex; flex-direction: column; justify-content: center; padding: 14px 20px; border-radius: 12px; background: #ffffff0d; }

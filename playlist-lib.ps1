@@ -1438,7 +1438,7 @@ $style
 <main>
 <div class="first">
 $top
-<header><h1>What to watch next</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).$(if ($needsShows) { " <a href=`"#cycle`">Add $($Cycle.Needed) $(if ($Cycle.Needed -eq 1) { 'show' } else { 'shows' }) to continue the cycle</a>" })$(if ($Notices.Count) { " <strong>$(& $encode $Notices[0])</strong>$(if ($Notices.Count -gt 1) { " And $($Notices.Count - 1) more like it." })" })</p>$jump$firstDown</header>
+<header><h1>What to watch next</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).$(if ($needsShows) { " <a href=`"#cycle`">Add $($Cycle.Needed) $(if ($Cycle.Needed -eq 1) { 'show' } else { 'shows' }) to continue the cycle</a>" })$(if ($Notices.Count) { " <strong>$(Add-PlaylistDriveBadges (& $encode $Notices[0]))</strong>$(if ($Notices.Count -gt 1) { " And $($Notices.Count - 1) more like it." })" })</p>$jump$firstDown</header>
 </div>
 $areas
 $(if ($notes.Count) { '<footer>' + (-join @($notes | ForEach-Object { "<p>$(& $encode $_)</p>" })) + '</footer>' })

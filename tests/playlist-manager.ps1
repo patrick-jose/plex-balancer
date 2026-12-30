@@ -1103,7 +1103,7 @@ $wantedTmp = Join-Path ([IO.Path]::GetTempPath()) ('wanted-movies-' + [guid]::Ne
     $page = [IO.File]::ReadAllText($pagePath)
     Assert-True 'an unreleased movie waits outside the current round, dated and without a search' ($page.IndexOf('X-ray</h3>') -gt 0 -and $page -match '>Zulu</span><span class="facts">out 2999-01-01</span></div><span class="soon">')
     Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu')) -Drives @([pscustomobject]@{ Letter='K'; Free=50GB; Total=2TB })
-    Assert-True 'the page shows free space on each drive' ([IO.File]::ReadAllText($pagePath) -match '<li data-level="full" title="98% used"><span>K: <strong>50 GB</strong> free')
+    Assert-True 'the page shows free space on each drive' ([IO.File]::ReadAllText($pagePath) -match '<li data-level="full" title="98% used"><span><b class="drive" data-drive="K">K:</b> <strong>50 GB</strong> free')
     $lightOf = {
         param([double[]]$FreeGB, $LightRound)
         Write-PlaylistDownloadList -Path $pagePath -Movies (& $mk @('Zulu')) -Round $LightRound -Drives @($FreeGB | ForEach-Object { [pscustomobject]@{ Letter='K'; Free=$_ * 1GB; Total=2TB } })

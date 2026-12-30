@@ -51,7 +51,8 @@ try {
     $text = [IO.File]::ReadAllText($page)
     Assert-Equal 'the dashboard has all its panels' (@([regex]::Matches($text, 'data-panel="(\w+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') 'drives|recent|watched'
     Assert-True 'names are escaped' ($text.Contains('Seen &lt;Film&gt;') -and -not $text.Contains('Seen <Film>'))
-    Assert-True 'moves say from where to where' ($text.Contains('Moved from D: to E:'))
+    Assert-True 'moves say from where to where' ($text.Contains('Moved from <b class="drive" data-drive="D">D:</b> &rarr; <b class="drive" data-drive="E">E:</b>'))
+    Assert-Equal 'a notice shows its drives the same way, but not a letter in a title' (Add-PlaylistDriveBadges 'Plan B: X is too slow to play from K:. Free 2 GB on C: first') 'Plan B: X is too slow to play from <b class="drive" data-drive="K">K:</b>. Free 2 GB on <b class="drive" data-drive="C">C:</b> first'
     Assert-True 'large drives do not overflow' ($text -match 'title="56% used"' -and $text -match 'title="100% used"')
     Assert-True 'the movie list is summed up' ($text.Contains('Your list at a glance') -and $text.Contains('<strong>6 h</strong>') -and $text.Contains('Decades'))
     Assert-Equal 'each arrow leads to the next section, and the last has none' (@([regex]::Matches($text, 'class="down" href="([^"]+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') '#area-movies|#area-series'
