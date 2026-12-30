@@ -472,6 +472,13 @@ while ($true) {
                 }
                 catch { Write-WatchLog ("storage history failed: {0}" -f $_.Exception.Message) 'WARN' }
             }
+            # The page was made before the last deletions and the scan above, so it is made again from the same answers.
+            $pageScript = Join-Path $PSScriptRoot 'page-refresh.ps1'
+            if (-not $DryRun -and (Test-Path -LiteralPath $pageScript)) {
+                $gr = Invoke-Child -Script $pageScript -ScriptArgs @('-Live') -TimeoutSeconds 300
+                foreach ($line in $gr.Output) { if ($line) { Write-WatchLog ("  page: $line") } }
+                if ($gr.TimedOut -or $gr.ExitCode -ne 0) { Write-WatchLog 'the page was not renewed after the run' 'WARN' }
+            }
         }
     }
     catch {

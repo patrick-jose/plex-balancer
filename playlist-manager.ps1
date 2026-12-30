@@ -856,10 +856,16 @@ try {
         # The page's Remove and Add buttons write here, and keep_sync.py applies it.
         $changesPath = Join-Path $script:PlaylistData 'page-changes.json'
         if (-not (Test-Path -LiteralPath $changesPath)) { [IO.File]::WriteAllText($changesPath, "{`"app`": `"plex-balancer`", `"changes`": []}`n") }
-        Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems -Notices $readyNotices `
-            -SearchUrl ([string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' '')) -Movies $wantedMovies -MovieNote $movieNote -Round $movieRound -Drives $driveSpace `
-            -MovieStartGB ([int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)) -SyncedChange $syncedChange -Shows $wantedShows -Review $review -MovieReview $movieReview -StarWars $starWars -Storage $storage `
-            -Cycle ([pscustomobject]@{ Number = $newRounds.NextCycleNumber; Filled = @($newRounds.CycleConsumed).Count; Size = [int]$script:PlaylistCfg.rotationSize; Needed = [int](Get-PlaylistProp $newRounds 'NeededShows' 0) })
+        $page = @{
+            Path = $downloadPath; DownloadItems = @($downloadItems); Notices = @($readyNotices); SearchUrl = [string](Get-PlaylistProp $script:PlaylistCfg 'downloadSearchUrl' '')
+            Movies = $wantedMovies; MovieNote = $movieNote; Round = $movieRound; Drives = @($driveSpace); MovieStartGB = [int](Get-PlaylistProp $script:PlaylistCfg 'movieRoundMinFreeGB' 250)
+            SyncedChange = $syncedChange; Shows = $wantedShows; Review = $review; MovieReview = $movieReview; StarWars = $starWars; Storage = $storage; CheckedAt = Get-Date
+            Cycle = [pscustomobject]@{ Number = $newRounds.NextCycleNumber; Filled = @($newRounds.CycleConsumed).Count; Size = [int]$script:PlaylistCfg.rotationSize; Needed = [int](Get-PlaylistProp $newRounds 'NeededShows' 0) }
+        }
+        Invoke-PlaylistPageLock {
+            Write-PlaylistDownloadList @page
+            Save-PlaylistPageInput -Path (Join-Path $script:PlaylistData 'page-input.xml') -Page $page -Library $library
+        }
     }
 
     if ($RecoverOnly -and -not $state) { throw 'Recovery requires an initialized intended queue. Run a preview/initial apply first.' }
@@ -1091,6 +1097,11 @@ try {
     $retiredCount = 0
     if ($Apply -and (Get-PlaylistProp $script:PlaylistCfg 'watchedFileDeletion' $false) -and (-not $RecoverOnly -or $retryPendingRetirement -or $RetireOneWatchedItem -or $RetireWatchedItems)) {
         $retiredCount = Invoke-AutomaticRetirement -Desired $desired -State $candidate -StatePath $statePath -DataDirectory $script:PlaylistData -WatchedWindow $script:WatchedRetirementWindow -RetryExistingOnly:($RecoverOnly -and $retryPendingRetirement) -SingleHeadOnly:$RetireOneWatchedItem
+    }
+    # The page was made before the deletions above.
+    if ($retiredCount -gt 0 -and -not $RecoverOnly) {
+        try { [void](Update-PlaylistPage -Root $PSScriptRoot -DataDirectory $script:PlaylistData) }
+        catch { Write-Warning "The page does not show the last deletions yet: $($_.Exception.Message)" }
     }
     $desired = @($candidate.Queue)
     $result = Update-PlaylistResultAfterRetirement -Result $result -RetiredCount $retiredCount -DesiredCount $desired.Count -MovieCount @($candidate.Movies).Count

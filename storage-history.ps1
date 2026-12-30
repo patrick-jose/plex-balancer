@@ -473,6 +473,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         return
     }
 
+    # The hourly run and page-refresh.ps1 both scan; two at once would lose events.
+    $scanLock = [Threading.Mutex]::new($false, 'Global\PlexStorageHistory'); $scanHeld = $false
+    try {
+    try { $scanHeld = $scanLock.WaitOne(120000) } catch [Threading.AbandonedMutexException] { $scanHeld = $true }
+    if (-not $scanHeld) { throw 'Another storage scan is still running.' }
     $cfg = [IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json
     if (-not $NoIngest) {
         $ingested = Invoke-StorageIngest -ProjectRoot $projectRoot -DataDirectory $DataDirectory -DryRun:$DryRun
@@ -509,4 +514,6 @@ if ($MyInvocation.InvocationName -ne '.') {
             "  VANISHED: $($event.path) ($([math]::Round($event.size / 1GB, 2)) GB, last seen $($event.lastSeen))"
         }
     }
+    }
+    finally { if ($scanHeld) { $scanLock.ReleaseMutex() }; $scanLock.Dispose() }
 }

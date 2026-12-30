@@ -8,6 +8,7 @@
 # There is no password: every device on the network may do that, but other websites may not.
 import argparse
 import datetime
+import email.utils
 import gzip
 import hashlib
 import ipaddress
@@ -172,6 +173,7 @@ class Handler(BaseHTTPRequestHandler):
         # The hourly run replaces the page, so it can be briefly unavailable.
         for attempt in range(5):
             try:
+                changed = file.stat().st_mtime
                 body = file.read_bytes()
                 break
             except OSError:
@@ -187,6 +189,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', cache)
+        # An open page compares this with its own, to know when there is a new one.
+        self.send_header('Last-Modified', email.utils.formatdate(changed, usegmt=True))
         self.send_header('Vary', 'Accept-Encoding')
         self.send_header('X-Content-Type-Options', 'nosniff')
         if zipped:

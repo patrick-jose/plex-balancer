@@ -641,7 +641,7 @@ function Get-PlaylistDriveSpace {
 }
 
 function Write-PlaylistDownloadList {
-    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '', $Shows = $null, $Review = $null, $StarWars = $null, $Cycle = $null, $MovieReview = $null, $Storage = $null, [string[]]$Notices = @())
+    param([string]$Path, [object[]]$DownloadItems = @(), [string]$SearchUrl = '', $Movies = $null, [string]$MovieNote = '', $Round = $null, [object[]]$Drives = @(), [int]$MovieStartGB = 250, [string]$SyncedChange = '', $Shows = $null, $Review = $null, $StarWars = $null, $Cycle = $null, $MovieReview = $null, $Storage = $null, [string[]]$Notices = @(), [datetime]$CheckedAt = (Get-Date))
     $items = @($DownloadItems | Sort-Object Show, Season, Episode)
     # Never sort these: the order of the user's note is their download priority.
     $movieItems = @(if ($Movies) { $Movies.Missing })
@@ -1123,8 +1123,21 @@ footer p { margin: 0 0 4px; }
     };
   }
   const add = document.getElementById('add');
-  // Follow the hourly run, but never reload while a search is typed or shows are reviewed.
-  setInterval(() => { if (!plexReview.busy() && !(find && find.value) && !(add && add.value)) location.reload(); }, 300000);
+  // Follow every new version of the page, but never reload while a search is typed or shows are reviewed.
+  const reload = () => { if (!plexReview.busy() && !(find && find.value) && !(add && add.value)) location.reload(); };
+  if (location.protocol.startsWith('http')) {
+    const check = async () => {
+      if (document.hidden) return;
+      try {
+        const latest = Date.parse((await fetch(location.pathname, { method: 'HEAD', cache: 'no-store' })).headers.get('Last-Modified'));
+        if (latest > Date.parse(document.lastModified)) reload();
+      } catch { }
+    };
+    setInterval(check, 20000);
+    // A tab or a device that slept looks at once.
+    document.addEventListener('visibilitychange', check);
+    addEventListener('pageshow', check);
+  } else setInterval(reload, 300000);
 
   // A page cannot write to Keep, so changes wait in playlist-data/page-changes.json until
   // keep_sync.py applies them on the next hourly run. The browser needs that file chosen once.
@@ -1418,6 +1431,9 @@ footer p { margin: 0 0 4px; }
       if (zoom === LEAST) break;
       zoom = Math.max(LEAST, innerHeight / tallest);
     }
+    // An area that grows as fast as the screen never fits: a smaller page would only be harder to read. Judged at
+    // the end, since posters that grow a little with the screen take a few steps to fit.
+    if (excess > first / 2) scale(start);
     for (const area of folded) area.classList.add('folded');
   };
   let wait;
@@ -1431,9 +1447,6 @@ footer p { margin: 0 0 4px; }
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-    // An area that grows as fast as the screen never fits: a smaller page would only be harder to read. Judged at
-    // the end, since posters that grow a little with the screen take a few steps to fit.
-    if (excess > first / 2) scale(start);
 <meta name="theme-color" content="#1f1f1f">
 <title>What to watch next</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2032%2032%22%3E%3Cpath%20d=%22M10%202l6%206%206-6%22%20fill=%22none%22%20stroke=%22%23e5a00d%22%20stroke-width=%223%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3Crect%20x=%221%22%20y=%228%22%20width=%2230%22%20height=%2222%22%20rx=%225%22%20fill=%22%23e5a00d%22/%3E%3Cpath%20d=%22M16%2012v12M10.5%2018.5l5.5%205.5%205.5-5.5%22%20fill=%22none%22%20stroke=%22%231f2326%22%20stroke-width=%223.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3C/svg%3E">
@@ -1445,7 +1458,7 @@ $style
 <main>
 <div class="first">
 $top
-<header><h1>What to watch next</h1><p>$($summary -join ', '). Checked $((Get-Date).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).$(if ($needsShows) { " <a href=`"#cycle`">Add $($Cycle.Needed) $(if ($Cycle.Needed -eq 1) { 'show' } else { 'shows' }) to continue the cycle</a>" })$(if ($Notices.Count) { " <strong>$(Add-PlaylistDriveBadges (& $encode $Notices[0]))</strong>$(if ($Notices.Count -gt 1) { " And $($Notices.Count - 1) more like it." })" })</p>$jump$firstDown</header>
+<header><h1>What to watch next</h1><p>$($summary -join ', '). Checked $($CheckedAt.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)).$(if ($needsShows) { " <a href=`"#cycle`">Add $($Cycle.Needed) $(if ($Cycle.Needed -eq 1) { 'show' } else { 'shows' }) to continue the cycle</a>" })$(if ($Notices.Count) { " <strong>$(Add-PlaylistDriveBadges (& $encode $Notices[0]))</strong>$(if ($Notices.Count -gt 1) { " And $($Notices.Count - 1) more like it." })" })</p>$jump$firstDown</header>
 </div>
 $areas
 $(if ($notes.Count) { '<footer>' + (-join @($notes | ForEach-Object { "<p>$(& $encode $_)</p>" })) + '</footer>' })
@@ -1466,6 +1479,110 @@ $code
         else { [IO.File]::Move($tmp, $Path) }
     }
     finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+}
+
+function Invoke-PlaylistPageLock {
+    # Two programs can write the page: the playlist run and page-refresh.ps1.
+    param([scriptblock]$Work)
+    $mutex = [Threading.Mutex]::new($false, 'Global\PlexBalancerPage'); $held = $false
+    try {
+        try { $held = $mutex.WaitOne(60000) } catch [Threading.AbandonedMutexException] { $held = $true }
+        if (-not $held) { throw 'The page is being written by another run.' }
+        & $Work
+    }
+    finally { if ($held) { $mutex.ReleaseMutex() }; $mutex.Dispose() }
+}
+
+function Save-PlaylistPageInput {
+    # What the page was made from, so that it can be made again without asking Plex and the other services.
+    param([string]$Path, [hashtable]$Page, [object[]]$Library = @())
+    $files = @($Library | Select-Object Identity, Type, Title, Show, Watched, AddedAt, Paths)
+    $tmp = $Path + '.tmp'
+    [pscustomobject]@{ Page = $Page; Library = $files } | Export-Clixml -LiteralPath $tmp -Depth 12 -Encoding UTF8
+    if ([IO.File]::Exists($Path)) { Move-PlaylistFile $tmp $Path } else { [IO.File]::Move($tmp, $Path) }
+}
+
+function Read-PlaylistPlexNow {
+    # Every movie, episode and show in Plex as it is now. It only reads.
+    $media = @(); $shows = @()
+    foreach ($section in @((Invoke-PlaylistPlex '/library/sections').SelectNodes('Directory'))) {
+        $id = $section.GetAttribute('key'); $type = $section.GetAttribute('type')
+        if ($type -notin 'show', 'movie') { continue }
+        $media += @(Get-PlaylistPlexItems "/library/sections/$id/all?type=$(if ($type -eq 'show') { 4 } else { 1 })&includeGuids=1" | ForEach-Object { Convert-PlaylistMedia $_ $id })
+        if ($type -eq 'show') { $shows += @(Get-PlaylistPlexItems "/library/sections/$id/all?type=2&includeGuids=1" 'Directory' | ForEach-Object { Convert-PlaylistMedia $_ $id }) }
+    }
+    if (-not $media.Count) { throw 'Plex lists nothing.' }
+    return [pscustomobject]@{ Library = $media; Shows = $shows; At = Get-Date }
+}
+
+function Update-PlaylistPageArrivals {
+    # What reached Plex since the page was made is no longer to download, and fills its place in the round.
+    param([hashtable]$Page, [object[]]$Library)
+    $here = @{}
+    foreach ($item in $Library) {
+        if ($item.Type -eq 'episode') { $here["$($item.Show)|$($item.Season)|$($item.Episode)"] = $true }
+        else { foreach ($id in $item.Ids) { if ($id -like 'tmdb://*') { $here[$id] = $true } } }
+    }
+    $Page.DownloadItems = @($Page.DownloadItems | Where-Object { $_ -and -not $here["$($_.Show)|$($_.Season)|$($_.Episode)"] })
+    if (-not $Page.Movies) { return }
+    $landed = @($Page.Movies.Missing | Where-Object { $_.Id -and $here[[string]$_.Id] })
+    if (-not $landed.Count) { return }
+    $Page.Movies.Missing = @($Page.Movies.Missing | Where-Object { -not $_.Id -or -not $here[[string]$_.Id] })
+    if ($Page.Round) {
+        $open = [math]::Max(0, [int]$Page.Round.Size - @($Page.Round.Landed | Where-Object { $_ }).Count)
+        $Page.Round.Landed = @($Page.Round.Landed | Where-Object { $_ }) + @($landed | Select-Object -First $open Id, Title, Poster)
+    }
+}
+
+function Update-PlaylistPage {
+    # Makes the page again with today's code and what this computer knows now: the space on the drives, the
+    # files, the deletions and the state of the JustWatch sync. Now is what Plex says, from Read-PlaylistPlexNow;
+    # without it the last answers stay. Returns whether there was a page to renew.
+    param([string]$Root, [string]$DataDirectory, $Now = $null)
+    $inputPath = Join-Path $DataDirectory 'page-input.xml'
+    if (-not (Test-Path -LiteralPath $inputPath)) { return $false }
+    Invoke-PlaylistPageLock {
+        $saved = Import-Clixml -LiteralPath $inputPath
+        $page = @{}; foreach ($name in $saved.Page.Keys) { $page[$name] = $saved.Page[$name] }
+        $config = Join-Path $Root 'config.json'
+        $library = @(if ($Now) { $Now.Library } else { $saved.Library })
+        $newer = $Now -and $Now.At -gt $page.CheckedAt
+        if ($newer) { $page.CheckedAt = $Now.At; Update-PlaylistPageArrivals -Page $page -Library $library }
+        $page.Drives = @(Get-PlaylistDriveSpace $config)
+        $retired = @(Get-ChildItem -LiteralPath $DataDirectory -Filter 'retirement-*.json' -File | ForEach-Object { [IO.File]::ReadAllText($_.FullName) | ConvertFrom-Json } | Where-Object Status -eq 'Complete')
+        $before = Get-PlaylistProp $page.Storage 'Forecast'
+        $storage = Get-PlaylistStorage -HistoryDirectory (Join-Path $Root 'storage-history') -ConfigPath $config -Library $library
+        if ($storage) {
+            $statePath = Join-Path $DataDirectory 'state.json'
+            if ($before -and $page.Drives.Count -and (Test-Path -LiteralPath $statePath)) {
+                $queue = @(([IO.File]::ReadAllText($statePath) | ConvertFrom-Json).Queue)
+                $forecast = Get-PlaylistForecast -Queue $queue -Library $library -Retirements $retired -Sizes $storage.Sizes -Free ([double]($page.Drives | Measure-Object Free -Sum).Sum) -StartGB $page.MovieStartGB
+                $posters = @{}; foreach ($step in @($before.Next)) { $posters[[string]$step.Item.Identity] = [string]$step.Poster }
+                foreach ($step in $forecast.Next) {
+                    $step.Poster = [string]$posters[[string]$step.Item.Identity]
+                    if ($step.Poster -or -not $Now) { continue }
+                    # Without a poster the page shows the first letter.
+                    try {
+                        $isEpisode = $step.Item.Type -eq 'episode'
+                        $owner = if ($isEpisode) { $Now.Shows | Where-Object { $_.Key -eq $step.Item.ShowKey } | Select-Object -First 1 } else { $step.Item }
+                        $id = if ($owner) { Get-PlaylistProviderId $owner 'tmdb' }
+                        if ($id) { $step.Poster = [string](Get-PlaylistProp (Get-PlaylistMetadata "$(if ($isEpisode) { 'tv' } else { 'movie' })/$id") 'poster_path' '') }
+                    }
+                    catch { }
+                }
+                $storage | Add-Member -NotePropertyName Forecast -NotePropertyValue $forecast -Force
+            }
+            $page.Storage = $storage
+        }
+        foreach ($list in @(@('Review', 'justwatch-sync.json'), @('MovieReview', 'justwatch-movies-sync.json'))) {
+            $syncPath = Join-Path $DataDirectory $list[1]
+            if ($page[$list[0]] -and (Test-Path -LiteralPath $syncPath)) { $page[$list[0]].Sync = [IO.File]::ReadAllText($syncPath) | ConvertFrom-Json }
+        }
+        Write-PlaylistDownloadList @page
+        # Kept, so that a refresh without Plex never goes back to older answers.
+        if ($newer) { Save-PlaylistPageInput -Path $inputPath -Page $page -Library $library }
+    }
+    return $true
 }
 
 function Assert-PlaylistQueueInvariants {
@@ -2307,6 +2424,128 @@ function Remove-PlaylistRetirementFile {
     }
 }
 
+function Get-PlaylistPlayingKeys {
+    # Everything that identifies what is playing now, paused included: Plex's number, its ids and its files.
+    param($Sessions)
+    foreach ($video in $Sessions.SelectNodes('Video')) {
+        $video.GetAttribute('ratingKey'); $video.GetAttribute('guid')
+        foreach ($part in $video.SelectNodes('Media/Part')) { if ($part.GetAttribute('file')) { [IO.Path]::GetFullPath($part.GetAttribute('file')) } }
+    }
+}
+
+function Test-PlaylistFileInUse {
+    # Asks for the same exclusive access a deletion needs, without deleting anything.
+    param([string]$Path)
+    try { [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None).Dispose(); return $false }
+    catch {
+        # Sharing violation and lock violation. Anything else is not a program holding the file.
+        if (($_.Exception.GetBaseException().HResult -band 0xFFFF) -in 32, 33) { return $true }
+        throw
+    }
+}
+
+function Get-PlaylistFileUsers {
+    # The names of the processes that have a file open, as Windows itself knows them.
+    param([string]$Path)
+    if (-not ('PlaylistFileUsers' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.ComponentModel; using System.Runtime.InteropServices; using System.Text;
+public static class PlaylistFileUsers {
+    [StructLayout(LayoutKind.Sequential)] struct Unique { public int Id; public System.Runtime.InteropServices.ComTypes.FILETIME Start; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Info {
+        public Unique Process;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string App;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+        public int Type; public uint Status; public uint Session; [MarshalAs(UnmanagedType.Bool)] public bool Restartable; }
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint handle, int flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint handle);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint handle, uint files, string[] names, uint apps, IntPtr app, uint services, IntPtr service);
+    [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint handle, out uint needed, ref uint count, [In, Out] Info[] list, ref uint reasons);
+    static void Check(int error) { if (error != 0) throw new Win32Exception(error); }
+    public static int[] Find(string path) {
+        uint handle; Check(RmStartSession(out handle, 0, new StringBuilder(64)));
+        try {
+            Check(RmRegisterResources(handle, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero));
+            uint needed, count = 64, reasons = 0; var list = new Info[64];
+            Check(RmGetList(handle, out needed, ref count, list, ref reasons));
+            var ids = new List<int>(); for (int i = 0; i < count; i++) ids.Add(list[i].Process.Id);
+            return ids.ToArray();
+        } finally { RmEndSession(handle); }
+    }
+}
+'@
+    }
+    foreach ($id in [PlaylistFileUsers]::Find($Path)) {
+        $process = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if ($process) { $process.ProcessName }
+    }
+}
+
+function Get-PlaylistRestartObstacle {
+    # Why restarting Plex would not free a watched file. Empty when it would. What else is playing is no reason to wait.
+    param([string[]]$Users = @(), [string]$ServerPath)
+    $others = @($Users | Where-Object { $_ -notin $script:PlaylistPlexProcesses } | Select-Object -Unique)
+    if (-not $Users.Count) { return 'an unknown program has it open' }
+    if ($others.Count) { return "$($others -join ', ') has it open" }
+    if (-not $ServerPath) { return 'Plex has it open, but its server was not found on this computer' }
+    return ''
+}
+
+$script:PlaylistPlexProcesses = @('Plex Media Server', 'Plex Transcoder', 'Plex Media Scanner', 'Plex Script Host', 'Plex Tuner Service', 'Plex DLNA Server', 'Plex Commercial Skipper')
+
+function Get-PlaylistPlexServerPath {
+    return [string](Get-Process -Name 'Plex Media Server' -ErrorAction SilentlyContinue | Select-Object -First 1).Path
+}
+
+function Stop-PlaylistPlexServer {
+    # Asks it to close first. The other processes go too: a transcoder left behind is what keeps a file open.
+    $running = { @(Get-Process -Name $script:PlaylistPlexProcesses -ErrorAction SilentlyContinue) }
+    try { [void](& taskkill.exe /IM 'Plex Media Server.exe' 2>&1) } catch { }
+    $deadline = (Get-Date).AddSeconds(20)
+    while (@(Get-Process -Name 'Plex Media Server' -ErrorAction SilentlyContinue).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    & $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    $deadline = (Get-Date).AddSeconds(15)
+    while (@(& $running).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+}
+
+function Start-PlaylistPlexServer {
+    # Never throws: the caller still has to record what it deleted.
+    param([string]$ServerPath, [int]$TimeoutSeconds = 180)
+    try {
+        if (-not (Get-PlaylistPlexServerPath)) { Start-Process -FilePath $ServerPath }
+        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+            try { if (@((Invoke-PlaylistPlex '/library/sections').SelectNodes('Directory')).Count) { Write-Host 'Plex is running again.'; return } } catch { }
+        }
+        Write-Warning "Plex was started again but did not answer within $TimeoutSeconds seconds."
+    }
+    catch { Write-Warning "Plex could not be started again: $($_.Exception.Message)" }
+}
+
+function Get-PlaylistWatchedFileObstacle {
+    # Why a watched file cannot be deleted now. Empty when it can, by restarting Plex if need be.
+    param([string]$Path)
+    if (-not (Test-PlaylistFileInUse $Path)) { return '' }
+    return Get-PlaylistRestartObstacle -Users @(Get-PlaylistFileUsers $Path) -ServerPath (Get-PlaylistPlexServerPath)
+}
+
+function Remove-PlaylistWatchedFile {
+    # Plex can keep a finished file open. Then it is stopped, the file is deleted, and it is always started again.
+    param([string]$Path)
+    if (-not (Test-PlaylistFileInUse $Path)) { return Remove-PlaylistRetirementFile -Path $Path }
+    $obstacle = Get-PlaylistWatchedFileObstacle $Path
+    if ($obstacle) { throw "The file is in use: $obstacle." }
+    $server = Get-PlaylistPlexServerPath
+    if (-not $server) { throw 'The file is in use and Plex is not running.' }
+    Write-Host 'Plex still has the watched file open: stopping Plex to delete it.'
+    try {
+        Stop-PlaylistPlexServer
+        return Remove-PlaylistRetirementFile -Path $Path
+    }
+    finally { Start-PlaylistPlexServer $server }
+}
+
 function Test-PlaylistSourceMatchesAfterRetirements {
     param([object[]]$Original, [object[]]$Current, [string[]]$RetiredIdentities)
     $expected = @($Original | Where-Object { $_.Identity -notin $RetiredIdentities } | ForEach-Object Identity)
@@ -2431,128 +2670,6 @@ function Merge-PlaylistContinuation {
     $extension = @($extension | Where-Object { -not $prefixIds.ContainsKey([string]$_.Identity) })
     $result = @($context.Prefix) + $extension
     if (@($result.Identity | Select-Object -Unique).Count -ne $result.Count) { throw 'Continuation would re-add an already queued item.' }
-function Get-PlaylistPlayingKeys {
-    # Everything that identifies what is playing now, paused included: Plex's number, its ids and its files.
-    param($Sessions)
-    foreach ($video in $Sessions.SelectNodes('Video')) {
-        $video.GetAttribute('ratingKey'); $video.GetAttribute('guid')
-        foreach ($part in $video.SelectNodes('Media/Part')) { if ($part.GetAttribute('file')) { [IO.Path]::GetFullPath($part.GetAttribute('file')) } }
-    }
-}
-
-function Test-PlaylistFileInUse {
-    # Asks for the same exclusive access a deletion needs, without deleting anything.
-    param([string]$Path)
-    try { [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None).Dispose(); return $false }
-    catch {
-        # Sharing violation and lock violation. Anything else is not a program holding the file.
-        if (($_.Exception.GetBaseException().HResult -band 0xFFFF) -in 32, 33) { return $true }
-        throw
-    }
-}
-
-function Get-PlaylistFileUsers {
-    # The names of the processes that have a file open, as Windows itself knows them.
-    param([string]$Path)
-    if (-not ('PlaylistFileUsers' -as [type])) {
-        Add-Type -TypeDefinition @'
-using System; using System.Collections.Generic; using System.ComponentModel; using System.Runtime.InteropServices; using System.Text;
-public static class PlaylistFileUsers {
-    [StructLayout(LayoutKind.Sequential)] struct Unique { public int Id; public System.Runtime.InteropServices.ComTypes.FILETIME Start; }
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Info {
-        public Unique Process;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string App;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
-        public int Type; public uint Status; public uint Session; [MarshalAs(UnmanagedType.Bool)] public bool Restartable; }
-    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint handle, int flags, StringBuilder key);
-    [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint handle);
-    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint handle, uint files, string[] names, uint apps, IntPtr app, uint services, IntPtr service);
-    [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint handle, out uint needed, ref uint count, [In, Out] Info[] list, ref uint reasons);
-    static void Check(int error) { if (error != 0) throw new Win32Exception(error); }
-    public static int[] Find(string path) {
-        uint handle; Check(RmStartSession(out handle, 0, new StringBuilder(64)));
-        try {
-            Check(RmRegisterResources(handle, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero));
-            uint needed, count = 64, reasons = 0; var list = new Info[64];
-            Check(RmGetList(handle, out needed, ref count, list, ref reasons));
-            var ids = new List<int>(); for (int i = 0; i < count; i++) ids.Add(list[i].Process.Id);
-            return ids.ToArray();
-        } finally { RmEndSession(handle); }
-    }
-}
-'@
-    }
-    foreach ($id in [PlaylistFileUsers]::Find($Path)) {
-        $process = Get-Process -Id $id -ErrorAction SilentlyContinue
-        if ($process) { $process.ProcessName }
-    }
-}
-
-function Get-PlaylistRestartObstacle {
-    # Why restarting Plex would not free a watched file. Empty when it would. What else is playing is no reason to wait.
-    param([string[]]$Users = @(), [string]$ServerPath)
-    $others = @($Users | Where-Object { $_ -notin $script:PlaylistPlexProcesses } | Select-Object -Unique)
-    if (-not $Users.Count) { return 'an unknown program has it open' }
-    if ($others.Count) { return "$($others -join ', ') has it open" }
-    if (-not $ServerPath) { return 'Plex has it open, but its server was not found on this computer' }
-    return ''
-}
-
-$script:PlaylistPlexProcesses = @('Plex Media Server', 'Plex Transcoder', 'Plex Media Scanner', 'Plex Script Host', 'Plex Tuner Service', 'Plex DLNA Server', 'Plex Commercial Skipper')
-
-function Get-PlaylistPlexServerPath {
-    return [string](Get-Process -Name 'Plex Media Server' -ErrorAction SilentlyContinue | Select-Object -First 1).Path
-}
-
-function Stop-PlaylistPlexServer {
-    # Asks it to close first. The other processes go too: a transcoder left behind is what keeps a file open.
-    $running = { @(Get-Process -Name $script:PlaylistPlexProcesses -ErrorAction SilentlyContinue) }
-    try { [void](& taskkill.exe /IM 'Plex Media Server.exe' 2>&1) } catch { }
-    $deadline = (Get-Date).AddSeconds(20)
-    while (@(Get-Process -Name 'Plex Media Server' -ErrorAction SilentlyContinue).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-    & $running | Stop-Process -Force -ErrorAction SilentlyContinue
-    $deadline = (Get-Date).AddSeconds(15)
-    while (@(& $running).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-}
-
-function Start-PlaylistPlexServer {
-    # Never throws: the caller still has to record what it deleted.
-    param([string]$ServerPath, [int]$TimeoutSeconds = 180)
-    try {
-        if (-not (Get-PlaylistPlexServerPath)) { Start-Process -FilePath $ServerPath }
-        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-        while ((Get-Date) -lt $deadline) {
-            Start-Sleep -Seconds 2
-            try { if (@((Invoke-PlaylistPlex '/library/sections').SelectNodes('Directory')).Count) { Write-Host 'Plex is running again.'; return } } catch { }
-        }
-        Write-Warning "Plex was started again but did not answer within $TimeoutSeconds seconds."
-    }
-    catch { Write-Warning "Plex could not be started again: $($_.Exception.Message)" }
-}
-
-function Get-PlaylistWatchedFileObstacle {
-    # Why a watched file cannot be deleted now. Empty when it can, by restarting Plex if need be.
-    param([string]$Path)
-    if (-not (Test-PlaylistFileInUse $Path)) { return '' }
-    return Get-PlaylistRestartObstacle -Users @(Get-PlaylistFileUsers $Path) -ServerPath (Get-PlaylistPlexServerPath)
-}
-
-function Remove-PlaylistWatchedFile {
-    # Plex can keep a finished file open. Then it is stopped, the file is deleted, and it is always started again.
-    param([string]$Path)
-    if (-not (Test-PlaylistFileInUse $Path)) { return Remove-PlaylistRetirementFile -Path $Path }
-    $obstacle = Get-PlaylistWatchedFileObstacle $Path
-    if ($obstacle) { throw "The file is in use: $obstacle." }
-    $server = Get-PlaylistPlexServerPath
-    if (-not $server) { throw 'The file is in use and Plex is not running.' }
-    Write-Host 'Plex still has the watched file open: stopping Plex to delete it.'
-    try {
-        Stop-PlaylistPlexServer
-        return Remove-PlaylistRetirementFile -Path $Path
-    }
-    finally { Start-PlaylistPlexServer $server }
-}
-
     return $result
 }
 

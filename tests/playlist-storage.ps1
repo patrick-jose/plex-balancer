@@ -61,6 +61,12 @@ try {
     Assert-Equal 'every section can be collapsed' ([regex]::Matches($text, '<button type="button" class="fold" aria-expanded="true">')).Count ([regex]::Matches($text, '<div class="area" ')).Count
     Assert-True 'no marker is left behind' (-not $text.Contains('<!--after'))
 
+    # What arrived in Plex after the page was made.
+    $arrived = @([pscustomobject]@{ Type = 'episode'; Show = 'S'; Season = 1; Episode = 1; Ids = @() }, [pscustomobject]@{ Type = 'movie'; Show = ''; Season = 0; Episode = 0; Ids = @('tmdb://2') })
+    $saved = @{ DownloadItems = @([pscustomobject]@{ Show = 'S'; Season = 1; Episode = 1 }, [pscustomobject]@{ Show = 'S'; Season = 1; Episode = 2 }); Movies = [pscustomobject]@{ Missing = $films }; Round = [pscustomobject]@{ Size = 5; Landed = @() } }
+    Update-PlaylistPageArrivals -Page $saved -Library $arrived
+    Assert-Equal 'an episode that arrived is no longer to download' (@($saved.DownloadItems | ForEach-Object Episode) -join '|') '2'
+    Assert-Equal 'a movie that arrived leaves the list and fills the round' "$($saved.Movies.Missing.Count) $($saved.Round.Landed.Title -join '|')" '5 Film 2'
     # The forecast: 100 GB free, 250 needed, watching the playlist in order.
     $now = Get-Date
     $title = { param($Id, $Type = 'episode', $Watched = $false) [pscustomobject]@{ Identity = $Id; Type = $Type; Title = "T<$Id>"; Show = 'Show & Co'; Season = 1; Episode = 2; Paths = @("D:\$Id.mkv"); Watched = $Watched } }

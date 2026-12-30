@@ -26,6 +26,7 @@ try {
     $page = ''
     foreach ($i in 1..50) { try { $page = & $ask '/'; break } catch { Start-Sleep -Milliseconds 200 } }
     Assert-True 'the address alone opens the page' ($page -match ' 200 ' -and $page -match '<p>page</p>')
+    Assert-True 'an open page can see when it changed, without loading it' ((& $ask '/' 'HEAD') -match 'Last-Modified: \w{3}, \d\d \w{3} \d{4} [\d:]{8} GMT')
     Assert-True 'the page opens by name' ((& $ask '/LIBRARY-MANAGER.html') -match '<p>page</p>')
     Assert-True 'the score icons are served' ((& $ask '/playlist-data/icons/critics-fresh.svg') -match 'image/svg\+xml')
     foreach ($path in '/config.json', '/playlist.config.json', '/playlist-data/state.json', '/playlist-data/', '/playlist-data/icons/', '/playlist-data/icons/../state.json', '/playlist-data/icons/..%5C..%5Cconfig.json', '/../config.json', '//config.json') {

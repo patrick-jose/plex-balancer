@@ -470,7 +470,11 @@ cycle are still listed when their file is missing. Watched episodes are excluded
 that list: a viewed item whose file was later retired is not offered for download again.
 Set `downloadSearchUrl` in the private config to turn each entry into a search link;
 `{query}` becomes the show and episode, such as `timberlake s01e04`. Leave it empty for
-plain text. The page is made to be opened in a browser and reloads itself every five minutes.
+plain text. The page is made to be opened in a browser and reloads itself
+within seconds of a new version, but not while you review or type a search. `page-refresh.ps1` makes it
+again in seconds from what the last run saved. After `page-refresh.ps1 -Setup` once, the task
+`PlexLibraryPageRefresh` does so every 5 minutes and also scans the drives and asks Plex what was watched and
+what arrived (`-Live`). New releases, scores, news and the reviews still come from the hourly run.
 A show with more than six episodes to download lists its seasons instead: each has its own search,
 and a click opens its episodes.
 
@@ -484,7 +488,7 @@ Click the title bar of a section to collapse or expand it. Each browser remember
 link to a collapsed section expands it.
 
 **Storage** is a dashboard (`playlist-storage.ps1`): when the light will turn green, what to watch
-next, what fills each drive, watched files still on disk, the movies waiting longest, what was added
+next, what fills each drive, the movies waiting longest, what was added
 and removed in 30 days and the latest changes.
 
 **Next green light** adds the size of each title in the managed playlist, in order, to the space free

@@ -1267,7 +1267,7 @@ Assert-True 'manager builds the download list from the cursor-independent missin
      $managerSource.Contains('Get-PlaylistCollectionStart -Show $show -Episodes $episodes -Watched $watchedSources') -and
      $managerSource.Contains('Get-PlaylistTvStatus $show $episodes $anchor $collectionAnchor'))
 Assert-True 'manager refreshes the short download checklist on normal runs only' `
-    ($managerSource.Contains('Write-PlaylistDownloadList -Path $downloadPath -DownloadItems $downloadItems') -and
+    ($managerSource.Contains('Path = $downloadPath; DownloadItems = @($downloadItems)') -and $managerSource.Contains('Write-PlaylistDownloadList @page') -and
      $managerSource.Contains('# Keep the short download checklist fresh on every normal run.'))
 Assert-True 'live and example configs document both missing-media files' `
     ((Get-Content (Join-Path $script:TestRoot 'playlist.config.json') -Raw) -match '"missingMediaLedgerPath"\s*:\s*"LIBRARY-MISSING-DETAILS\.md"' -and
