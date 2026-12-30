@@ -113,7 +113,7 @@ try {
     function Invoke-AutomaticRetirement {
         param([object[]]$Desired, $State, [string]$StatePath, [string]$DataDirectory, [int]$WatchedWindow = 5, [switch]$RetryExistingOnly, [switch]$SingleHeadOnly)
         $mainCfg = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'config.json')) | ConvertFrom-Json
-        $removed = 0
+        $removed = 0; $playing = @{}
         # Freeze eligibility to the initial bounded window. Removing an item
         # must not pull queue positions beyond the window into this same run.
         $eligibleRetirementIds = @(Get-PlaylistWatchedQueueItems -Queue $Desired -WindowSize $WatchedWindow | ForEach-Object Identity)
@@ -135,29 +135,17 @@ try {
             # any destructive action; the watched item must still be queued.
             $remaining = @(Read-ManagedItems $script:ManagedPlaylistId)
         if (($remaining.Identity -join '|') -cne ($Desired.Identity -join '|')) { throw 'Managed playlist changed before watched-episode retirement; no media deleted.' }
-            $sessions = Invoke-PlaylistPlex '/status/sessions'
-            foreach ($video in $sessions.SelectNodes('Video')) {
-                if ($video.GetAttribute('ratingKey') -eq $head.Key -or $video.GetAttribute('guid') -in $head.Ids) {
-                    Write-Host "Stopping session $($video.GetAttribute('sessionId')) playing watched item..."
-                    [void](Invoke-PlaylistPlex "/status/sessions/$($video.GetAttribute('sessionId'))" 'Delete')
-                }
-                else {
-                    foreach ($part in $video.SelectNodes('Media/Part')) {
-                        if ($part.GetAttribute('file') -eq $path) {
-                            Write-Host "Stopping session $($video.GetAttribute('sessionId')) using watched item file..."
-                            [void](Invoke-PlaylistPlex "/status/sessions/$($video.GetAttribute('sessionId'))" 'Delete')
-                        }
-                    }
-                }
+            # A file being watched is never deleted, nor its playback stopped. What plays now stays out of the
+            # whole run: restarting Plex for another file ends its session, but not the viewing.
+            foreach ($key in @(Get-PlaylistPlayingKeys (Invoke-PlaylistPlex '/status/sessions'))) { $playing[$key] = $true }
+            if (@(@($head.Key) + @($head.Ids) + @($path) | Where-Object { $_ -and $playing.ContainsKey([string]$_) }).Count) {
+                Write-Host "Still being watched, not deleted: $path"
+                $eligibleRetirementIds = @($eligibleRetirementIds | Where-Object { $_ -cne $head.Identity })
+                continue
             }
-            Start-Sleep -Seconds 2
-            $sessions = Invoke-PlaylistPlex '/status/sessions'
-            $stillPlaying = $false
-            foreach ($video in $sessions.SelectNodes('Video')) {
-                if ($video.GetAttribute('ratingKey') -eq $head.Key -or $video.GetAttribute('guid') -in $head.Ids) { $stillPlaying = $true }
-                foreach ($part in $video.SelectNodes('Media/Part')) { if ($part.GetAttribute('file') -eq $path) { $stillPlaying = $true } }
-            }
-            if ($stillPlaying) { Write-Warning 'Watched item is still in an active Plex session; skipping retirement'; break }
+            # Checked before anything is recorded, so that waiting for a file never blocks the next run.
+            $obstacle = Get-PlaylistWatchedFileObstacle $path
+            if ($obstacle) { Write-Warning "Watched file not deleted yet, the next run tries again: $obstacle. $path"; $eligibleRetirementIds = @($eligibleRetirementIds | Where-Object { $_ -cne $head.Identity }); continue }
 
             if (Test-Path -LiteralPath $transactionPath) {
                 $transaction = [IO.File]::ReadAllText($transactionPath) | ConvertFrom-Json
@@ -175,7 +163,7 @@ try {
                 Write-PlaylistJson $transactionPath $transaction
             }
             try {
-                [void](Remove-PlaylistRetirementFile -Path $path)
+                [void](Remove-PlaylistWatchedFile -Path $path)
             }
             catch {
                 throw ("Watched-item retirement failed for " + $path + ": " + $_.Exception.Message + "; transaction retained for inspection.")

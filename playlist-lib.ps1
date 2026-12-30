@@ -2424,6 +2424,128 @@ function Merge-PlaylistContinuation {
     $extension = @($extension | Where-Object { -not $prefixIds.ContainsKey([string]$_.Identity) })
     $result = @($context.Prefix) + $extension
     if (@($result.Identity | Select-Object -Unique).Count -ne $result.Count) { throw 'Continuation would re-add an already queued item.' }
+function Get-PlaylistPlayingKeys {
+    # Everything that identifies what is playing now, paused included: Plex's number, its ids and its files.
+    param($Sessions)
+    foreach ($video in $Sessions.SelectNodes('Video')) {
+        $video.GetAttribute('ratingKey'); $video.GetAttribute('guid')
+        foreach ($part in $video.SelectNodes('Media/Part')) { if ($part.GetAttribute('file')) { [IO.Path]::GetFullPath($part.GetAttribute('file')) } }
+    }
+}
+
+function Test-PlaylistFileInUse {
+    # Asks for the same exclusive access a deletion needs, without deleting anything.
+    param([string]$Path)
+    try { [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None).Dispose(); return $false }
+    catch {
+        # Sharing violation and lock violation. Anything else is not a program holding the file.
+        if (($_.Exception.GetBaseException().HResult -band 0xFFFF) -in 32, 33) { return $true }
+        throw
+    }
+}
+
+function Get-PlaylistFileUsers {
+    # The names of the processes that have a file open, as Windows itself knows them.
+    param([string]$Path)
+    if (-not ('PlaylistFileUsers' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.ComponentModel; using System.Runtime.InteropServices; using System.Text;
+public static class PlaylistFileUsers {
+    [StructLayout(LayoutKind.Sequential)] struct Unique { public int Id; public System.Runtime.InteropServices.ComTypes.FILETIME Start; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Info {
+        public Unique Process;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string App;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+        public int Type; public uint Status; public uint Session; [MarshalAs(UnmanagedType.Bool)] public bool Restartable; }
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint handle, int flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint handle);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint handle, uint files, string[] names, uint apps, IntPtr app, uint services, IntPtr service);
+    [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint handle, out uint needed, ref uint count, [In, Out] Info[] list, ref uint reasons);
+    static void Check(int error) { if (error != 0) throw new Win32Exception(error); }
+    public static int[] Find(string path) {
+        uint handle; Check(RmStartSession(out handle, 0, new StringBuilder(64)));
+        try {
+            Check(RmRegisterResources(handle, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero));
+            uint needed, count = 64, reasons = 0; var list = new Info[64];
+            Check(RmGetList(handle, out needed, ref count, list, ref reasons));
+            var ids = new List<int>(); for (int i = 0; i < count; i++) ids.Add(list[i].Process.Id);
+            return ids.ToArray();
+        } finally { RmEndSession(handle); }
+    }
+}
+'@
+    }
+    foreach ($id in [PlaylistFileUsers]::Find($Path)) {
+        $process = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if ($process) { $process.ProcessName }
+    }
+}
+
+function Get-PlaylistRestartObstacle {
+    # Why restarting Plex would not free a watched file. Empty when it would. What else is playing is no reason to wait.
+    param([string[]]$Users = @(), [string]$ServerPath)
+    $others = @($Users | Where-Object { $_ -notin $script:PlaylistPlexProcesses } | Select-Object -Unique)
+    if (-not $Users.Count) { return 'an unknown program has it open' }
+    if ($others.Count) { return "$($others -join ', ') has it open" }
+    if (-not $ServerPath) { return 'Plex has it open, but its server was not found on this computer' }
+    return ''
+}
+
+$script:PlaylistPlexProcesses = @('Plex Media Server', 'Plex Transcoder', 'Plex Media Scanner', 'Plex Script Host', 'Plex Tuner Service', 'Plex DLNA Server', 'Plex Commercial Skipper')
+
+function Get-PlaylistPlexServerPath {
+    return [string](Get-Process -Name 'Plex Media Server' -ErrorAction SilentlyContinue | Select-Object -First 1).Path
+}
+
+function Stop-PlaylistPlexServer {
+    # Asks it to close first. The other processes go too: a transcoder left behind is what keeps a file open.
+    $running = { @(Get-Process -Name $script:PlaylistPlexProcesses -ErrorAction SilentlyContinue) }
+    try { [void](& taskkill.exe /IM 'Plex Media Server.exe' 2>&1) } catch { }
+    $deadline = (Get-Date).AddSeconds(20)
+    while (@(Get-Process -Name 'Plex Media Server' -ErrorAction SilentlyContinue).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    & $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    $deadline = (Get-Date).AddSeconds(15)
+    while (@(& $running).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+}
+
+function Start-PlaylistPlexServer {
+    # Never throws: the caller still has to record what it deleted.
+    param([string]$ServerPath, [int]$TimeoutSeconds = 180)
+    try {
+        if (-not (Get-PlaylistPlexServerPath)) { Start-Process -FilePath $ServerPath }
+        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+            try { if (@((Invoke-PlaylistPlex '/library/sections').SelectNodes('Directory')).Count) { Write-Host 'Plex is running again.'; return } } catch { }
+        }
+        Write-Warning "Plex was started again but did not answer within $TimeoutSeconds seconds."
+    }
+    catch { Write-Warning "Plex could not be started again: $($_.Exception.Message)" }
+}
+
+function Get-PlaylistWatchedFileObstacle {
+    # Why a watched file cannot be deleted now. Empty when it can, by restarting Plex if need be.
+    param([string]$Path)
+    if (-not (Test-PlaylistFileInUse $Path)) { return '' }
+    return Get-PlaylistRestartObstacle -Users @(Get-PlaylistFileUsers $Path) -ServerPath (Get-PlaylistPlexServerPath)
+}
+
+function Remove-PlaylistWatchedFile {
+    # Plex can keep a finished file open. Then it is stopped, the file is deleted, and it is always started again.
+    param([string]$Path)
+    if (-not (Test-PlaylistFileInUse $Path)) { return Remove-PlaylistRetirementFile -Path $Path }
+    $obstacle = Get-PlaylistWatchedFileObstacle $Path
+    if ($obstacle) { throw "The file is in use: $obstacle." }
+    $server = Get-PlaylistPlexServerPath
+    if (-not $server) { throw 'The file is in use and Plex is not running.' }
+    Write-Host 'Plex still has the watched file open: stopping Plex to delete it.'
+    try {
+        Stop-PlaylistPlexServer
+        return Remove-PlaylistRetirementFile -Path $Path
+    }
+    finally { Start-PlaylistPlexServer $server }
+}
+
     return $result
 }
 

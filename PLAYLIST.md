@@ -126,6 +126,13 @@ window and sweep later positions in the same run. Items beyond it wait until a
 later run moves them into the window. Set `watchedFileDeletion` to `false` to
 disable file retirement while keeping playlist organization enabled.
 
+Plex can keep a finished file open, which blocks its deletion. When only Plex has it
+open, the run stops Plex Media Server, deletes the file and always starts Plex again.
+This also stops anything else that is playing. It waits for a later run while another
+program has the file open. A file being watched is never deleted, nor its playback
+stopped for it: what plays when the run gets to deleting stays until a later run.
+A watched title that is not in the managed playlist is never deleted.
+
 Manually removing an unwatched movie from the managed playlist creates a vacancy,
 not a request to disable balancing or restore the removed title. On the next
 manager run, that saved movie slot is filled in place with a randomly selected
