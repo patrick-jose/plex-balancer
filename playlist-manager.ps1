@@ -721,13 +721,17 @@ try {
     Add-PlaylistAlert 'cycle-progress' (Get-PlaylistCycleNotification -CycleNumber $newRounds.NextCycleNumber `
         -ConsumedCount @($newRounds.CycleConsumed).Count -CycleSize ([int]$script:PlaylistCfg.rotationSize))
     Add-PlaylistAlert 'episode-download-summary' (Get-PlaylistEpisodeAvailabilitySummary -TvStatus $status -NotChecked:$RecoverOnly)
-    # Written by playlist-ready.ps1: items coming up that are too slow to play from where they are.
+    # Items coming up that are too slow to play from where they are. The missing room is measured
+    # here: ready.json, written by playlist-ready.ps1, can be an hour old.
     $readyNotices = @()
     $readyPath = Join-Path $script:PlaylistData 'ready.json'
-    if (Test-Path -LiteralPath $readyPath) {
-        try { $readyNotices = @(Get-PlaylistProp ([IO.File]::ReadAllText($readyPath, [Text.Encoding]::UTF8) | ConvertFrom-Json) 'Notices' @()) }
-        catch { Write-Warning "ready.json could not be read: $($_.Exception.Message)" }
+    try {
+        $readySaved = if (Test-Path -LiteralPath $readyPath) { [IO.File]::ReadAllText($readyPath, [Text.Encoding]::UTF8) | ConvertFrom-Json } else { $null }
+        $readySettings = Get-ReadySettings $script:PlaylistCfg
+        $readyLibraries = @(([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'config.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).libraries)
+        $readyNotices = @(Get-ReadyNotices -Queue @($state.Queue) -Libraries $readyLibraries -Settings $readySettings -Saved $readySaved -Free (Get-ReadyFree $readySettings))
     }
+    catch { Write-Warning "Files too slow to play could not be checked: $($_.Exception.Message)" }
     for ($i = 0; $i -lt $readyNotices.Count; $i++) { Add-PlaylistAlert "playlist-ready-$($i + 1)" $readyNotices[$i] }
     $script:PlaylistAlerts['status-checked-at'] = (Get-Date).ToString('o')
 

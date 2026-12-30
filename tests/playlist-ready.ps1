@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '_helpers.ps1')
 . (Join-Path $script:TestRoot 'playlist-lib.ps1')
-. (Lift-Functions -Script 'playlist-ready.ps1' -Names @('Get-ReadySettings', 'Get-ReadyDestination', 'Get-ReadyPlan', 'Get-ReadyProtected', 'Copy-ReadyFile', 'Wait-ReadyItem', 'Switch-ReadyFile', 'Remove-ReadyEmptyFolders'))
+. (Lift-Functions -Script 'playlist-ready.ps1' -Names @('Get-ReadyProtected', 'Copy-ReadyFile', 'Wait-ReadyItem', 'Switch-ReadyFile', 'Remove-ReadyEmptyFolders'))
 
 # ---- 1. settings ------------------------------------------------------------
 $settings = Get-ReadySettings ([pscustomobject]@{})
@@ -41,6 +41,20 @@ $plan = Get-ReadyPlan -Queue $late -Libraries $libraries -Settings $settings -Fr
 Assert-Equal 'number 11 waits its turn' ($plan.Copy.Count + $plan.Notices.Count) 0
 $plan = Get-ReadyPlan -Queue $late -Libraries $libraries -Settings $settings -Free @{ 'C:' = 9GB } -FileInfo $fileInfo
 Assert-Equal 'but a lack of room is announced early' $plan.Notices.Count 1
+
+# What the page says is measured when it is built, not copied from the last run.
+$slow = @(New-Item2 'Slow' 'K:\Films\slow.mkv' 30 90)
+$saved = [pscustomobject]@{ Copying = ''; Notices = @("'Slow' is number 1 in the playlist and too slow to play from K:. It needs 14 GB more free on C: to be moved there.", "'Bad' could not be moved off K:: error It will be tried again.") }
+$ask = { param($FreeC) @(Get-ReadyNotices -Queue $slow -Libraries $libraries -Settings $settings -Saved $saved -Free @{ 'C:' = $FreeC } -FileInfo $fileInfo) }
+Assert-Equal 'nothing is announced while moving is off' (& $ask 1GB).Count 0
+$settings.Enabled = $true
+$said = @(& $ask 33GB)
+Assert-True 'the page asks for the room missing now' ($said.Count -eq 2 -and $said[0] -match 'needs 2 GB more')
+Assert-True 'and repeats a failed move' ($said[1] -match "'Bad' could not be moved")
+Assert-Equal 'enough room: the old request is gone' @(& $ask 40GB).Count 1
+$saved.Copying = Join-Path ([IO.Path]::GetTempPath()) 'slow.mkv.plexready'
+[IO.File]::WriteAllText($saved.Copying, 'x')
+try { Assert-Equal 'a film being copied does not ask for its room again' @(& $ask 5GB).Count 1 } finally { [IO.File]::Delete($saved.Copying) }
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('ready-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory("$dir\slow\Show\S1"); [void][IO.Directory]::CreateDirectory("$dir\fast")

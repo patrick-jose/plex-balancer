@@ -335,8 +335,8 @@ their turn. Settings are in `playlistReady` in the private config; `enabled` is 
   been on one of the `sources` (`K:`) for `minDaysOnDrive` (40) days or more.
 - **Where to:** the first of `destinations` with room, leaving `keepFreeGB` free (1 GB if not set).
   Items up to `lookAhead` (40) that fit nowhere are announced on the page and in `status.ps1`.
-  Nothing is ever deleted to make room.
-- **How:** the copy has a name Plex ignores and is compared by SHA256. It is then renamed, and the
+  The page measures the missing room each time it is rebuilt. Nothing is ever deleted to make room.
+- **How:** the copy has a name Plex ignores until it is complete; it is not read back to compare. It is then renamed, and the
   original is deleted only once Plex lists both files on the same item; otherwise the copy is undone.
   Copying pauses while something plays from the slow drive.
 - **Afterwards:** `playlist-data/ready.json` lists the moved files and the balancer leaves them alone
@@ -345,7 +345,7 @@ their turn. Settings are in `playlistReady` in the private config; `enabled` is 
 The switch holds the balancer's lock, because `reconcile.ps1` removes one of any two equal files and
 the watched-file cleanup skips items with two paths. Never let either see both copies.
 
-It needs its own scheduled task: a copy can take hours and the hourly one is stopped after 30 minutes.
+It needs its own scheduled task: a copy can take hours and the hourly one is stopped after 50 minutes.
 
 ```powershell
 .\playlist-ready.ps1          # preview

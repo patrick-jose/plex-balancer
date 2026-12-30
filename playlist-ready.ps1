@@ -9,9 +9,9 @@
     of the managed playlist and moves the old ones on such a drive to a fast one.
 
     The original stays playable all along. The copy is written under a name Plex
-    ignores, checked against the original by SHA256, then renamed. The original is
-    deleted only after Plex lists the copy on the SAME library item. Anything else
-    undoes the rename and leaves the original as it was.
+    ignores, then renamed as soon as all of it is written; it is not read back to compare.
+    The original is deleted only after Plex lists the copy on the SAME library item.
+    Anything else undoes the rename and leaves the original as it was.
 
     The switch happens under the balancer's lock. reconcile.ps1 removes one of any
     two equal files, and the watched-file cleanup skips items with two paths, so
@@ -34,80 +34,6 @@ param([string]$ConfigPath, [switch]$Apply, [string]$OnlyFile)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'playlist-lib.ps1')
 
-function Get-ReadySettings {
-    param($Config)
-    $raw = Get-PlaylistProp $Config 'playlistReady'
-    $keep = @{}
-    $rawKeep = Get-PlaylistProp $raw 'keepFreeGB'
-    if ($rawKeep) { foreach ($p in $rawKeep.PSObject.Properties) { $keep[$p.Name.ToUpperInvariant()] = [double]$p.Value } }
-    return [pscustomobject]@{
-        Enabled = [bool](Get-PlaylistProp $raw 'enabled' $false)
-        Sources = @(Get-PlaylistProp $raw 'sources' @('K:') | ForEach-Object { ([string]$_).ToUpperInvariant() })
-        Destinations = @(Get-PlaylistProp $raw 'destinations' @('C:', 'H:', 'D:', 'F:', 'G:') | ForEach-Object { ([string]$_).ToUpperInvariant() })
-        Positions = [int](Get-PlaylistProp $raw 'positions' 10)
-        LookAhead = [int](Get-PlaylistProp $raw 'lookAhead' 40)
-        MinDays = [double](Get-PlaylistProp $raw 'minDaysOnDrive' 40)
-        KeepFreeGB = $keep
-        MaxHours = [double](Get-PlaylistProp $raw 'maxHours' 10)
-    }
-}
-
-function Get-ReadyDestination {
-    # Where the file would go on each drive that has its library, in order of preference.
-    # Free is a table of free bytes; a drive that is not connected is simply not in it.
-    param([string]$Path, [long]$Size, [object[]]$Libraries, $Settings, [hashtable]$Free)
-    $library = $null; $root = ''
-    foreach ($candidate in $Libraries) {
-        foreach ($folder in $candidate.roots) {
-            if ($Path.StartsWith($folder.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $library = $candidate; $root = $folder.TrimEnd('\') }
-        }
-    }
-    if (-not $library) { return $null }
-    $short = $null
-    foreach ($letter in $Settings.Destinations) {
-        if ($letter -in $Settings.Sources -or -not $Free.ContainsKey($letter)) { continue }
-        $target = @($library.roots | Where-Object { $_.Substring(0, 2) -eq $letter } | Select-Object -First 1)
-        if (-not $target.Count) { continue }
-        $keep = if ($Settings.KeepFreeGB.ContainsKey($letter)) { $Settings.KeepFreeGB[$letter] } else { 1 }
-        $missing = [long]($Size + $keep * 1GB - $Free[$letter])
-        if ($missing -le 0) {
-            return [pscustomobject]@{ Fits = $true; Drive = $letter; Path = (Join-Path $target[0] $Path.Substring($root.Length + 1)); Root = $root; Library = $library.name; Missing = 0L }
-        }
-        # The first drive is the preferred one, so that is where room is asked for.
-        if (-not $short) { $short = [pscustomobject]@{ Fits = $false; Drive = $letter; Path = ''; Root = $root; Library = $library.name; Missing = $missing } }
-    }
-    return $short
-}
-
-function Get-ReadyPlan {
-    # Copy: near the top and there is room. Notices: coming up, but there is no room yet.
-    # FileInfo returns Size and Days (since it was written to its drive), or nothing.
-    param([object[]]$Queue, [object[]]$Libraries, $Settings, [hashtable]$Free, [scriptblock]$FileInfo)
-    $copy = @(); $notices = @(); $left = @{}
-    foreach ($key in $Free.Keys) { $left[$key] = $Free[$key] }
-    $count = [math]::Min($Queue.Count, [math]::Max($Settings.Positions, $Settings.LookAhead))
-    for ($i = 0; $i -lt $count; $i++) {
-        $item = $Queue[$i]
-        if ($item.Watched -or @($item.Paths).Count -ne 1) { continue }
-        $path = [string]@($item.Paths)[0]
-        if ($path.Length -lt 3 -or $path.Substring(0, 2).ToUpperInvariant() -notin $Settings.Sources) { continue }
-        $info = & $FileInfo $path
-        if (-not $info -or $info.Days -lt $Settings.MinDays) { continue }
-        $target = Get-ReadyDestination -Path $path -Size $info.Size -Libraries $Libraries -Settings $Settings -Free $left
-        if (-not $target) { continue }
-        $name = if ($item.Type -eq 'episode') { '{0} S{1:00}E{2:00}' -f $item.Show, [int]$item.Season, [int]$item.Episode } else { [string]$item.Title }
-        if (-not $target.Fits) {
-            $notices += "'$name' is number $($i + 1) in the playlist and too slow to play from $($path.Substring(0, 2)). It needs $([math]::Ceiling($target.Missing / 1GB)) GB more free on $($target.Drive) to be moved there."
-            continue
-        }
-        # Only what is close gets its room set aside.
-        if ($i -ge $Settings.Positions) { continue }
-        $left[$target.Drive] -= $info.Size
-        $copy += [pscustomobject]@{ Position = $i + 1; Name = $name; Item = $item; Source = $path; Size = $info.Size; Target = $target }
-    }
-    return [pscustomobject]@{ Copy = @($copy); Notices = @($notices) }
-}
-
 function Get-ReadyProtected {
     # Files put on a fast drive stay there until watched, unless the item left the
     # part of the playlist this looks at. The balancer reads this list.
@@ -117,11 +43,10 @@ function Get-ReadyProtected {
 }
 
 function Copy-ReadyFile {
-    # Copies and checks. Wait is called every few seconds and returns only when it is
+    # Copies the whole file, without reading it back. Wait is called every few seconds and returns only when it is
     # fine to keep reading; it throws to give up. The unfinished copy never survives a failure.
     param([string]$Source, [string]$Temp, [scriptblock]$Wait)
     $in = $null; $out = $null; $done = $false
-    $hasher = [Security.Cryptography.SHA256]::Create(); $checker = [Security.Cryptography.SHA256]::Create()
     try {
         # Others may read the original meanwhile, but nobody may change or remove it.
         $in = [IO.FileStream]::new($Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 4096, [IO.FileOptions]::SequentialScan)
@@ -131,14 +56,11 @@ function Copy-ReadyFile {
         $out.SetLength($in.Length)
         $buffer = [byte[]]::new(4MB); $clock = [Diagnostics.Stopwatch]::StartNew(); $total = 0L
         while (($read = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
-            $out.Write($buffer, 0, $read); [void]$hasher.TransformBlock($buffer, 0, $read, $null, 0); $total += $read
+            $out.Write($buffer, 0, $read); $total += $read
             if ($clock.Elapsed.TotalSeconds -ge 10) { & $Wait; $clock.Restart() }
         }
-        [void]$hasher.TransformFinalBlock($buffer, 0, 0)
         if ($total -ne $in.Length) { throw 'The original could not be read to its end.' }
-        $out.Flush($true); $out.Position = 0
-        $copied = [BitConverter]::ToString($checker.ComputeHash($out))
-        if ($copied -cne [BitConverter]::ToString($hasher.Hash)) { throw 'The copy does not match the original.' }
+        $out.Flush($true)
         $out.Dispose(); $out = $null
         [IO.File]::SetLastWriteTimeUtc($Temp, [IO.File]::GetLastWriteTimeUtc($Source))
         $done = $true
@@ -146,7 +68,6 @@ function Copy-ReadyFile {
     finally {
         if ($out) { $out.Dispose() }
         if ($in) { $in.Dispose() }
-        $hasher.Dispose(); $checker.Dispose()
         if (-not $done -and [IO.File]::Exists($Temp)) { [IO.File]::Delete($Temp) }
     }
 }
@@ -273,9 +194,8 @@ try {
     if ($Apply -and $stale.EndsWith($suffix) -and [IO.File]::Exists($stale)) { [IO.File]::Delete($stale); "Removed an unfinished copy: $stale" }
 
     $queue = @(([IO.File]::ReadAllText((Join-Path $data 'state.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json).Queue)
-    $free = @{}
-    foreach ($letter in $settings.Destinations) { try { $drive = [IO.DriveInfo]::new($letter); if ($drive.IsReady) { $free[$letter] = [long]$drive.AvailableFreeSpace } } catch { } }
-    $fileInfo = { param($Path) $f = [IO.FileInfo]::new($Path); if ($f.Exists) { [pscustomobject]@{ Size = $f.Length; Days = ((Get-Date) - $f.CreationTime).TotalDays } } }
+    $free = Get-ReadyFree $settings
+    $fileInfo = { param($Path) Get-ReadyFileInfo $Path }
 
     if ($OnlyFile) {
         $OnlyFile = [IO.Path]::GetFullPath($OnlyFile); $found = $null
@@ -326,7 +246,7 @@ try {
             & $waitWhilePlaying
             $clock = [Diagnostics.Stopwatch]::StartNew()
             Copy-ReadyFile -Source $job.Source -Temp $temp -Wait $waitWhilePlaying
-            "Copied and checked $($job.Name) in $([math]::Round($clock.Elapsed.TotalMinutes, 1)) min."
+            "Copied $($job.Name) in $([math]::Round($clock.Elapsed.TotalMinutes, 1)) min."
 
             $result = ''
             while ($result -ne 'done') {

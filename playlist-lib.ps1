@@ -2951,3 +2951,106 @@ function Add-PlaylistAlert {
     param([string]$Id, [string]$Message)
     $script:PlaylistAlerts[$Id] = $Message
 }
+
+# ------------------------------------------- files too slow to play from their drive ----
+# Shared by playlist-ready.ps1, which moves them, and the page, which says what is missing.
+function Get-ReadySettings {
+    param($Config)
+    $raw = Get-PlaylistProp $Config 'playlistReady'
+    $keep = @{}
+    $rawKeep = Get-PlaylistProp $raw 'keepFreeGB'
+    if ($rawKeep) { foreach ($p in $rawKeep.PSObject.Properties) { $keep[$p.Name.ToUpperInvariant()] = [double]$p.Value } }
+    return [pscustomobject]@{
+        Enabled = [bool](Get-PlaylistProp $raw 'enabled' $false)
+        Sources = @(Get-PlaylistProp $raw 'sources' @('K:') | ForEach-Object { ([string]$_).ToUpperInvariant() })
+        Destinations = @(Get-PlaylistProp $raw 'destinations' @('C:', 'H:', 'D:', 'F:', 'G:') | ForEach-Object { ([string]$_).ToUpperInvariant() })
+        Positions = [int](Get-PlaylistProp $raw 'positions' 10)
+        LookAhead = [int](Get-PlaylistProp $raw 'lookAhead' 40)
+        MinDays = [double](Get-PlaylistProp $raw 'minDaysOnDrive' 40)
+        KeepFreeGB = $keep
+        MaxHours = [double](Get-PlaylistProp $raw 'maxHours' 10)
+    }
+}
+
+function Get-ReadyDestination {
+    # Where the file would go on each drive that has its library, in order of preference.
+    # Free is a table of free bytes; a drive that is not connected is simply not in it.
+    param([string]$Path, [long]$Size, [object[]]$Libraries, $Settings, [hashtable]$Free)
+    $library = $null; $root = ''
+    foreach ($candidate in $Libraries) {
+        foreach ($folder in $candidate.roots) {
+            if ($Path.StartsWith($folder.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $library = $candidate; $root = $folder.TrimEnd('\') }
+        }
+    }
+    if (-not $library) { return $null }
+    $short = $null
+    foreach ($letter in $Settings.Destinations) {
+        if ($letter -in $Settings.Sources -or -not $Free.ContainsKey($letter)) { continue }
+        $target = @($library.roots | Where-Object { $_.Substring(0, 2) -eq $letter } | Select-Object -First 1)
+        if (-not $target.Count) { continue }
+        $keep = if ($Settings.KeepFreeGB.ContainsKey($letter)) { $Settings.KeepFreeGB[$letter] } else { 1 }
+        $missing = [long]($Size + $keep * 1GB - $Free[$letter])
+        if ($missing -le 0) {
+            return [pscustomobject]@{ Fits = $true; Drive = $letter; Path = (Join-Path $target[0] $Path.Substring($root.Length + 1)); Root = $root; Library = $library.name; Missing = 0L }
+        }
+        # The first drive is the preferred one, so that is where room is asked for.
+        if (-not $short) { $short = [pscustomobject]@{ Fits = $false; Drive = $letter; Path = ''; Root = $root; Library = $library.name; Missing = $missing } }
+    }
+    return $short
+}
+
+function Get-ReadyPlan {
+    # Copy: near the top and there is room. Notices: coming up, but there is no room yet.
+    # FileInfo returns Size and Days (since it was written to its drive), or nothing.
+    param([object[]]$Queue, [object[]]$Libraries, $Settings, [hashtable]$Free, [scriptblock]$FileInfo)
+    $copy = @(); $notices = @(); $left = @{}
+    foreach ($key in $Free.Keys) { $left[$key] = $Free[$key] }
+    $count = [math]::Min($Queue.Count, [math]::Max($Settings.Positions, $Settings.LookAhead))
+    for ($i = 0; $i -lt $count; $i++) {
+        $item = $Queue[$i]
+        if ($item.Watched -or @($item.Paths).Count -ne 1) { continue }
+        $path = [string]@($item.Paths)[0]
+        if ($path.Length -lt 3 -or $path.Substring(0, 2).ToUpperInvariant() -notin $Settings.Sources) { continue }
+        $info = & $FileInfo $path
+        if (-not $info -or $info.Days -lt $Settings.MinDays) { continue }
+        $target = Get-ReadyDestination -Path $path -Size $info.Size -Libraries $Libraries -Settings $Settings -Free $left
+        if (-not $target) { continue }
+        $name = if ($item.Type -eq 'episode') { '{0} S{1:00}E{2:00}' -f $item.Show, [int]$item.Season, [int]$item.Episode } else { [string]$item.Title }
+        if (-not $target.Fits) {
+            $notices += "'$name' is number $($i + 1) in the playlist and too slow to play from $($path.Substring(0, 2)). It needs $([math]::Ceiling($target.Missing / 1GB)) GB more free on $($target.Drive) to be moved there."
+            continue
+        }
+        # Only what is close gets its room set aside.
+        if ($i -ge $Settings.Positions) { continue }
+        $left[$target.Drive] -= $info.Size
+        $copy += [pscustomobject]@{ Position = $i + 1; Name = $name; Item = $item; Source = $path; Size = $info.Size; Target = $target }
+    }
+    return [pscustomobject]@{ Copy = @($copy); Notices = @($notices) }
+}
+
+function Get-ReadyFree {
+    # Free bytes per connected destination drive.
+    param($Settings)
+    $free = @{}
+    foreach ($letter in $Settings.Destinations) { try { $drive = [IO.DriveInfo]::new($letter); if ($drive.IsReady) { $free[$letter] = [long]$drive.AvailableFreeSpace } } catch { } }
+    return $free
+}
+
+function Get-ReadyFileInfo {
+    param([string]$Path)
+    $file = [IO.FileInfo]::new($Path)
+    if ($file.Exists) { [pscustomobject]@{ Size = $file.Length; Days = ((Get-Date) - $file.CreationTime).TotalDays } }
+}
+
+function Get-ReadyNotices {
+    # What the page says, measured now. Saved is ready.json: only its failed moves are
+    # repeated, because the room it asked for may be an hour old.
+    param([object[]]$Queue, [object[]]$Libraries, $Settings, $Saved, [hashtable]$Free, [scriptblock]$FileInfo = { param($Path) Get-ReadyFileInfo $Path })
+    if (-not $Settings.Enabled) { return }
+    # A copy takes all its room when it starts, so its own film would seem to need it again.
+    $copying = [string](Get-PlaylistProp $Saved 'Copying' '')
+    $busy = if ($copying -and [IO.File]::Exists($copying)) { [IO.Path]::GetFileNameWithoutExtension($copying) } else { '' }
+    $lookUp = { param($Path) if (-not $busy -or [IO.Path]::GetFileName($Path) -ne $busy) { & $FileInfo $Path } }.GetNewClosure()
+    (Get-ReadyPlan -Queue $Queue -Libraries $Libraries -Settings $Settings -Free $Free -FileInfo $lookUp).Notices
+    @(Get-PlaylistProp $Saved 'Notices' @()) | Where-Object { $_ -match ' could not be moved off ' }
+}
