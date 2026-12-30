@@ -83,7 +83,7 @@ function Get-PlaylistStorage {
         } | Group-Object { "$($_.At.ToString('yyyy-MM-dd HH', $culture))|$($_.Kind)|$($_.Name)|$(if ($_.Kind -eq 'moved') { $_.Path.Substring(0, 1) + $_.Dest.Substring(0, 1) })" } | ForEach-Object {
             $one = $_.Group[0]
             [pscustomobject]@{ At = $one.At; Kind = $one.Kind; Name = $one.Name; Files = $_.Count; Size = [long]($_.Group | Measure-Object Size -Sum).Sum; From = $one.Path.Substring(0, 1).ToUpperInvariant(); To = $(if ($one.Dest) { $one.Dest.Substring(0, 1).ToUpperInvariant() } else { '' }) }
-        } | Sort-Object At -Descending | Select-Object -First $Top)
+        } | Sort-Object At -Descending | Select-Object -First (4 * $Top))
     $all = @($titles.Values)
     return [pscustomobject]@{
         At = & $time $index.At; Files = $files; Size = $bytes; Watched = $watched; WatchedFiles = $watchedFiles; Drives = $drives
@@ -255,17 +255,17 @@ function Get-PlaylistStorageSection {    # Signal is the traffic light, already 
     $forecast = Get-PlaylistProp $Storage 'Forecast'
     if ($forecast) { $html += Get-PlaylistForecastPanel -Forecast $forecast -Added $added -Encode $Encode -Poster $Poster }
     $html += & $panel 'drives' 'Drives' (($dot -f 'movies', 'Movies') + ($dot -f 'shows', 'Shows') + ($dot -f 'other', 'Other files') + ($dot -f 'free', 'Free')) $space
-    $oldest = if ($Storage.TopWatched.Count -lt 6 -and $Storage.Oldest.Count) {
-        '<div class="panel-head more-space"><h3>Waiting the longest</h3><p>Movies not watched yet</p></div>' + (& $bars $Storage.Oldest 'Size' 'movies' { param($t) 'here since ' + [DateTimeOffset]::FromUnixTimeSeconds($t.Since).LocalDateTime.ToString('MMM yyyy', $culture) })
-    }
-    $html += & $panel 'watched' 'Watched and still here' 'What you could delete first' $(if ($Storage.TopWatched.Count) { & $bars $Storage.TopWatched 'Watched' 'shows' { param($t) if ($t.IsShow) { "$($t.WatchedFiles) of $(& $plural $t.Files 'episode')" } else { 'Movie' } } } else { '<p class="date">Nothing watched takes up space.</p>' }; $oldest)
-
     $lines = -join @($Storage.Recent | ForEach-Object {
         $what = if ($_.Kind -eq 'moved') { "Moved from $($_.From): to $($_.To):" } elseif ($_.Kind -eq 'added') { "Added on $($_.From):" } else { "Removed from $($_.From):" }
         if ($_.Files -gt 1) { $what += ", $($_.Files) files" }
         "<li data-kind=`"$($_.Kind)`"><span class=`"label`">$(& $Encode $_.Name)</span><strong>$(Format-PlaylistSize $_.Size)</strong><span class=`"date`">$what</span><span class=`"date`">$($_.At.ToString('d MMM HH:mm', $culture))</span></li>"
     })
-    $html += & $panel 'recent' 'Latest changes' "Files checked $($Storage.At.ToString('d MMM HH:mm', $culture))" $(if ($lines) { "<ol class=`"log`">$lines</ol>" } else { '<p class="date">Nothing changed lately.</p>' })
+    $html += & $panel 'recent' 'Latest changes' "Files checked $($Storage.At.ToString('d MMM HH:mm', $culture))" $(if ($lines) { "<div class=`"log-box`"><ol class=`"log`">$lines</ol></div>" } else { '<p class="date">Nothing changed lately.</p>' })
+
+    $oldest = if ($Storage.TopWatched.Count -lt 6 -and $Storage.Oldest.Count) {
+        '<div class="panel-head more-space"><h3>Waiting the longest</h3><p>Movies not watched yet</p></div>' + (& $bars $Storage.Oldest 'Size' 'movies' { param($t) 'here since ' + [DateTimeOffset]::FromUnixTimeSeconds($t.Since).LocalDateTime.ToString('MMM yyyy', $culture) })
+    }
+    $html += & $panel 'watched' 'Watched and still here' 'What you could delete first' $(if ($Storage.TopWatched.Count) { & $bars $Storage.TopWatched 'Watched' 'shows' { param($t) if ($t.IsShow) { "$($t.WatchedFiles) of $(& $plural $t.Files 'episode')" } else { 'Movie' } } } else { '<p class="date">Nothing watched takes up space.</p>' }; $oldest)
     return $html + '</section>'
 }
 
@@ -353,6 +353,7 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .dash [data-level=filling] strong { color: var(--accent); }
 .dash [data-level=room] strong { color: var(--good); }
 .bars, .log { flex: 1 1 0; display: flex; flex-direction: column; gap: 9px; min-height: 130px; overflow-y: auto; padding-right: 10px; scrollbar-width: thin; font-size: 14px; }
+.log-box { flex: 1 1 0; display: flex; flex-direction: column; min-height: 130px; }
 .bars li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }
 .bars .label, .log .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bars i { grid-column: 1; align-self: center; display: flex; height: 8px; border-radius: 4px; background: #ffffff12; overflow: hidden; }
@@ -384,28 +385,41 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
 .basis { margin-top: auto; font-size: 13px; }
 .log li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding-left: 12px; border-left: 3px solid #868c96; }
 .log li > :nth-child(even) { text-align: right; }
-.log .date { font-size: 12px; }
+.log .date { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .log [data-kind=added] { border-color: var(--fill); }
 .log [data-kind=moved] { border-color: #15a9fc; }
 .axis { display: flex; justify-content: space-between; margin: 6px 0 0; font-size: 12px; }
 .glance .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; margin-top: 16px; }
-@media (min-width: 760px) { .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash .tiles, .dash [data-panel=forecast], .dash [data-panel=recent] { grid-column: 1 / -1; } }
+@media (min-width: 760px) { .dash { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash .tiles, .dash [data-panel=forecast], .dash [data-panel=watched] { grid-column: 1 / -1; } }
+/* Only the wide layout has room for the older changes. */
+@media (max-width: 1099px) { .log li:nth-child(n+13) { display: none; } }
 @media (min-width: 1100px) {
   .dash { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto minmax(min-content, 1.15fr) minmax(230px, 1fr); }
-  /* The forecast is as tall as what it says; the lists below, which can always show more, take the rest. */
-  .dash:has([data-panel=forecast]) { grid-template-rows: auto auto minmax(340px, 1fr); }
-  .dash [data-panel=forecast], .dash [data-panel=watched] { grid-column: span 2; }
-  .dash [data-panel=recent] { grid-column: auto; }
+  /* The forecast and the drives get more of the height than the lists below, which can always show more. */
+  .dash:has([data-panel=forecast]) { grid-template-rows: auto minmax(min-content, 1.4fr) minmax(300px, 1fr); }
+  /* Spare height goes evenly above and below what is next; the tips stay with the line under them. */
+  .dash .up-head { margin-top: auto; padding-top: 16px; }
+  .dash .tips { margin-top: auto; padding-top: 14px; }
+  .dash .tips + .basis { margin-top: 0; }
+  .dash .road { height: 20px; border-radius: 10px; }
+  .dash .up li { grid-template-columns: 72px minmax(0, 1fr); }
+  .dash .drives i { height: 14px; border-radius: 7px; }
+  .dash [data-panel=forecast], .dash [data-panel=recent] { grid-column: span 2; }
+  .dash [data-panel=watched] { grid-column: auto; }
   .dash .tiles { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)); }
   .dash .tile, .dash .light { padding: 12px 18px; }
   .dash .tile .date { font-size: 14px; }
   .dash .tile strong { font-size: 28px; }
   /* As tall as the screen leaves them: these lists scroll by themselves. */
-  .dash .bars, .dash .log { contain: size; }
-  /* Two columns each, one list above the other: a short list of watched titles leaves no hole beside the long one. */
-  .dash [data-panel=watched] .bars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: space-between; gap: 9px 32px; }
-  .dash .log { justify-content: space-between; }
-  .dash [data-panel=watched] .bars:first-of-type:not(:last-child) { contain: none; }
+  .dash .bars { contain: size; }
+  /* The latest changes read down one column, then down the next. What does not fit is further to the right. */
+  .dash .log-box { position: relative; container-type: size; }
+  .dash .log { --columns: 3; position: absolute; inset: 0; display: grid; grid-auto-flow: column; grid-template-rows: repeat(auto-fill, minmax(44px, 1fr)); grid-auto-columns: calc((100% - (var(--columns) - 1) * 24px) / var(--columns)); align-items: center; gap: 6px 24px; min-height: 0; padding: 0; overflow: auto hidden; }
+  @container (max-width: 800px) { .dash .log { --columns: 2; } }
+  @container (min-width: 1190px) { .dash .log { --columns: 4; } }
+  /* Two lists share the narrow place: the watched titles take what they need, but leave room for the other list. */
+  .dash [data-panel=watched] .bars { min-height: 90px; }
+  .dash [data-panel=watched] .bars:first-of-type:not(:last-child) { flex: 0 1 auto; contain: none; }
   .first header { grid-template-columns: 1fr auto 1fr; align-items: center; justify-items: start; gap: 2px 24px; text-align: left; }
   .first header h1 { font-size: 34px; }
   .first header nav { grid-column: 3; grid-row: 1 / span 2; justify-self: end; justify-content: flex-end; margin: 0; }
@@ -437,6 +451,15 @@ main > .area { min-height: calc(var(--screen) - 32px); padding-bottom: 12px; }
   .review-box > .review-lists { grid-row: 2 / span 2; }
   .review-box .rows { max-height: max(220px, calc(var(--screen) / 2 - 225px)); }
 }
+/* The posters of what is next grow with the height a screen has to spare: the dashboard needs about 1140px of it.
+   Growing more than that would shrink the whole page to fit. The text beside them keeps 108px. */
+@media (min-width: 1200px) {
+  .dash .up li { grid-template-columns: clamp(72px, min(72px + (var(--screen) - 1140px) * .34, 100% - 118px), 104px) minmax(0, 1fr); }
+  .dash .up-text { line-height: 1.3; }
+  .dash .up-text h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 16px; line-height: 1.25; white-space: normal; }
+  .dash .up-text strong { font-size: 19px; }
+}
+@media (min-width: 1700px) and (min-height: 1180px) { .dash .up-text h3 + .date { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; } }
 /* The page is enlarged here, so a screen holds fewer of its own pixels. */
 @media (min-width: 2000px) { :root { --screen: calc(100vh / 1.15); } }
 @media (min-width: 2300px) { :root { --screen: calc(100vh / 1.3); } .eras { columns: 4 480px; } }
