@@ -484,8 +484,8 @@ and a click opens its episodes.
 The page is titled "What to watch next". Under storage and that title come the daily review,
 movies, shows (episodes to download, the cycle, shows to consider) and Star Wars, in that order.
 Each section is at least one screen tall, and the arrow at its end goes to the next one. In windows from
-1200 pixels wide the page scales itself, down to 70%, so that each section fits the screen. Shows to
-consider fill a screen of their own, below the episodes and the cycle.
+1200 pixels wide the page scales itself to the size of the window, down to 85%. What a section holds never
+changes the scale: a section with more than fits is taller than the screen. Shows to consider fill a screen of their own, below the episodes and the cycle.
 
 Click the title bar of a section to collapse or expand it. Each browser remembers its own choice, and a
 link to a collapsed section expands it.

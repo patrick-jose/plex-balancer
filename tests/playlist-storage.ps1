@@ -59,6 +59,7 @@ try {
     Assert-True 'the movie list is summed up' ($text.Contains('Your list at a glance') -and $text.Contains('<strong>6 h</strong>') -and $text.Contains('Decades'))
     Assert-Equal 'each arrow leads to the next section, and the last has none' (@([regex]::Matches($text, 'class="down" href="([^"]+)"') | ForEach-Object { $_.Groups[1].Value }) -join '|') '#area-movies|#area-series'
     Assert-Equal 'every section can be collapsed' ([regex]::Matches($text, '<button type="button" class="fold" aria-expanded="true">')).Count ([regex]::Matches($text, '<div class="area" ')).Count
+    Assert-True 'the scale follows the window, never what the sections hold' ($text -match '(?s)const fit = \(\) => \{(.*?)main\.style\.zoom = zoom' -and $Matches[1] -notmatch 'offset|scrollHeight|getBoundingClientRect')
     Assert-True 'no marker is left behind' (-not $text.Contains('<!--after'))
 
     # What arrived in Plex after the page was made.

@@ -1434,38 +1434,17 @@ footer p { margin: 0 0 4px; }
     if (area) set(area, false);
   });
 })();
-// From 1200px on, the page is scaled so that every area fits one screen: larger on a 4K screen, smaller
-// on a laptop. It needs 1700px of its own for the wide layout, and below 70% it would be hard to read.
+// From 1200px on, the page is scaled to the window: larger on a 4K screen, a little smaller on a laptop. Only the size
+// of the window counts, never what the areas hold: otherwise one more movie in the list makes all text smaller.
+// The storage dashboard needs 1700 by 1180 pixels to fit. Below 85% the text is too small, so there an area may
+// be taller than the screen instead.
 (() => {
   const main = document.querySelector('main'), root = document.documentElement;
-  // The shows to consider have a screen of their own, so their area counts as two parts.
-  const own = document.querySelector('section + #shows');
-  const height = area => {
-    const above = own && area.contains(own) ? own.offsetTop - area.offsetTop : 0;
-    return Math.max(above, area.offsetHeight - above);
-  };
   const fit = () => {
     if (innerWidth < 1200) { main.style.zoom = ''; root.style.removeProperty('--screen'); return; }
-    const LEAST = 0.7;
-    // Measured with every area open, so folding one never changes the scale of the others.
-    const folded = [...document.querySelectorAll('.folded')];
-    for (const area of folded) area.classList.remove('folded');
-    const start = innerWidth >= 3000 ? 1.4 : Math.max(LEAST, Math.min(1, innerWidth / 1700));
-    const scale = zoom => { main.style.zoom = zoom; root.style.setProperty('--screen', innerHeight / zoom + 'px'); };
-    let zoom = start, first = 0, excess = 0;
-    for (let tries = 0; tries < 12; tries++) {
-      scale(zoom);
-      const tallest = Math.max(...[...document.querySelectorAll('.first, main > .area')].map(height)) + 32;
-      excess = tallest - innerHeight / zoom;
-      if (excess * zoom <= 2) { excess = 0; break; }
-      first = first || excess;
-      if (zoom === LEAST) break;
-      zoom = Math.max(LEAST, innerHeight / tallest);
-    }
-    // An area that grows as fast as the screen never fits: a smaller page would only be harder to read. Judged at
-    // the end, since posters that grow a little with the screen take a few steps to fit.
-    if (excess > first / 2) scale(start);
-    for (const area of folded) area.classList.add('folded');
+    const zoom = innerWidth >= 3000 ? 1.4 : Math.max(.85, Math.min(1, innerWidth / 1700, innerHeight / 1180));
+    main.style.zoom = zoom;
+    root.style.setProperty('--screen', innerHeight / zoom + 'px');
   };
   let wait;
   addEventListener('resize', () => { clearTimeout(wait); wait = setTimeout(fit, 150); });
