@@ -270,6 +270,9 @@ rules, reports and handoff context are therefore available in this project.
   next run. Alphabetical order decides only its position and never makes it wait, and no
   active show has to end first. Cycles continue until no new show is left to add.
   A show that left the roster can return the same way, after its queued episodes.
+- A show whose title is in `startAtFirstEpisode` in the private config joins only once S01E01
+  is in the library, and starts there. Use it for a show whose later seasons download first.
+  Once S01E01 is queued or watched the show stays in, also after that file is deleted.
 - Playlist notifications state the current cycle number, scheduled slots, and
   slots remaining to its end. They also summarize aired/released episodes missing
   locally, explicitly say when none are known missing, and mark the check

@@ -250,6 +250,23 @@ Assert-True 'two new shows complete the cycle and the next one starts' ($fillPla
 Assert-Equal 'the newly scheduled episode belongs to the new Plex series' $stuckCycle.Rounds[0].Episodes[0].Identity 'new-series-e1'
 Assert-Equal 'only the places still vacant need a new show' $mid.NeededShows 1
 Assert-Equal 'an admitted show lowers the need' $stuckCycle.NeededShows 1
+# Robot Chicken (2026-12-30): later seasons arrived first and it was queued from S07E10.
+$lateShow = Media 'late-show' 'show'; $lateShow.AddedAt = 999
+$lateEp = Media 'late-s7e10' 'episode' 10 $lateShow.Key; $lateEp.Season = 7
+$firstEp = Media 'late-s1e1' 'episode' 1 $lateShow.Key
+$waitArgs = @{ Shows=@($shows[0], $lateShow); Titles=@('late-show') }
+Assert-Equal 'a listed show waits while only later seasons are in the library' (@(Get-PlaylistWaitingShows @waitArgs -Known @($lateEp)).Identity -join ',') 'late-show'
+Assert-Equal 'it stops waiting when S01E01 arrives' @(Get-PlaylistWaitingShows @waitArgs -Known @($lateEp, $firstEp)).Count 0
+Assert-Equal 'a show that is not listed never waits' @(Get-PlaylistWaitingShows -Shows @($lateShow) -Known @($lateEp)).Count 0
+$rekeyed = Media 'old-s1e1' 'episode' 1 'old-key'; $rekeyed.Show = 'late-show'
+Assert-Equal 'a watched and deleted S01E01 still counts under an old Plex key' @(Get-PlaylistWaitingShows @waitArgs -Known @($rekeyed)).Count 0
+$lateActive = @($active24Ids) + @($lateShow.Identity)
+$withoutLate = Get-PlaylistRounds -Shows @($shows | Select-Object -First 24) -Episodes (@($episodes) + @($lateEp)) -Original @() -Replacements @() -TvStatus @{} -ActiveIds $lateActive
+Assert-False 'a waiting show gives up its place in the roster' ($lateShow.Identity -in $withoutLate.ActiveIds)
+$withLate = Get-PlaylistRounds -Shows (@($shows | Select-Object -First 24) + @($lateShow)) -Episodes (@($episodes) + @($lateEp, $firstEp)) -Original @() -Replacements @() -TvStatus @{} -ActiveIds $active24Ids
+Assert-Equal 'it then joins with S01E01' (@($withLate.Rounds[0].Episodes | Where-Object ShowKey -eq $lateShow.Key).Identity -join ',') 'late-s1e1'
+Assert-True 'files of a waiting show never put the playlist on hold' ($managerSource.IndexOf('$playlistShowIds = @($playlistShowIds | Where-Object { $_ -notin @($waitingShows') -in 1..$managerSource.IndexOf('$absences = Get-PlaylistAbsences'))
+Assert-True 'the manager leaves waiting shows out of planning' ($managerSource.Contains('-Shows @($shows | Where-Object { $_.Identity -notin @($waitingShows'))
 # Boiling Point and Timberlake (2026-12-26): Plex dropped and re-added both shows. One got
 # two turns in a cycle; the other lost its place and its next episode was never queued.
 $backEps = @(1..3 | ForEach-Object { Media ('alpha-new-e' + $_) 'episode' $_ $alphaNew.Key })

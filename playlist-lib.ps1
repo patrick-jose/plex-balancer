@@ -1880,6 +1880,19 @@ function Get-PlaylistEpisodeAvailabilitySummary {
     return "Download check: no known aired/released episodes are missing locally across $($known.Count) checked shows."
 }
 
+function Get-PlaylistWaitingShows {
+    # Shows listed in startAtFirstEpisode that cannot be planned yet: S01E01 has not arrived.
+    # Known also holds queued and watched episodes, because a watched file is deleted.
+    param([object[]]$Shows, [object[]]$Known, [string[]]$Titles = @())
+    @($Shows | Where-Object { $_ -and $_.Title -in $Titles } | Where-Object {
+        $show = $_
+        -not @($Known | Where-Object {
+            $_ -and [int](Get-PlaylistProp $_ 'Season' 0) -eq 1 -and [int](Get-PlaylistProp $_ 'Episode' 0) -eq 1 -and
+            ([string](Get-PlaylistProp $_ 'ShowKey' '') -eq [string]$show.Key -or [string](Get-PlaylistProp $_ 'Show' '') -eq [string]$show.Title)
+        }).Count
+    })
+}
+
 function Get-PlaylistRounds {
     param([object[]]$Shows, [object[]]$Episodes, [object[]]$Original, [object[]]$Replacements,
         [hashtable]$TvStatus, [int]$Count = 25, [int]$StartRound = 1, [hashtable]$Cursors = @{}, [string[]]$ActiveIds = @(),

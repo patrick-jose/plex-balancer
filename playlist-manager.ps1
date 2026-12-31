@@ -248,6 +248,12 @@ try {
         $playlistShowIds = @(@($saved.ActiveIds) + @($seen.Values | Where-Object { $_.Identity -in $queuedIds } | ForEach-Object ShowId) | Where-Object { $_ } | Select-Object -Unique)
         $retiredBefore = @(Get-PlaylistProp $saved 'Retired' @() | ForEach-Object { [string]$_.Item.Identity })
     }
+    # A show still being downloaded can have late seasons first. It is not planned before S01E01
+    # arrives, and its files coming and going never put the playlist on hold.
+    $firstEpisodeSources = @($library) + @(Get-PlaylistProp $script:PlaylistCfg 'manuallyWatchedEpisodes' @())
+    if ($saved) { $firstEpisodeSources += @($saved.Queue) + @(Get-PlaylistProp $saved 'Missing' @()) + @(Get-PlaylistProp $saved 'Retired' @() | ForEach-Object { $_.Item }) }
+    $waitingShows = @(Get-PlaylistWaitingShows -Shows $shows -Known $firstEpisodeSources -Titles @(Get-PlaylistProp $script:PlaylistCfg 'startAtFirstEpisode' @()))
+    $playlistShowIds = @($playlistShowIds | Where-Object { $_ -notin @($waitingShows | ForEach-Object Identity) })
     $absences = Get-PlaylistAbsences -Seen $seen -QueuedIds $queuedIds -ShowIds $playlistShowIds -RetiredIds $retiredBefore -MovedFiles (Get-PlaylistMovedFiles $logDirectory) `
         -Now (Get-Date) -GraceHours ([double](Get-PlaylistProp $script:PlaylistCfg 'temporaryAbsenceHours' 48))
     foreach ($entry in $absences.Gone) { $seen.Remove([string]$entry.Identity) }
@@ -595,6 +601,14 @@ try {
         }
     }
     $watchedEpisodeIds = @($watchedEpisodeIds | Select-Object -Unique)
+    # A waiting show forgets any position it had, so that it then starts at S01E01.
+    foreach ($waiting in $waitingShows) {
+        if ($state -and $state.Cursors -and [string]$waiting.Key -notin @($state.Queue | ForEach-Object { [string]$_.ShowKey })) {
+            if ($state.Cursors -is [hashtable]) { $state.Cursors.Remove([string]$waiting.Identity) }
+            else { $state.Cursors.PSObject.Properties.Remove([string]$waiting.Identity) }
+        }
+        Add-PlaylistAlert ('waiting-first-episode-' + $waiting.Identity) "$($waiting.Title) joins the playlist when S01E01 is in the library."
+    }
     # No title searches: provider IDs must match exactly. Only the show's remaining
     # timeline (at/after the manual seed) is relevant to missing-episode notices.
     if (-not $RecoverOnly) {
@@ -680,7 +694,7 @@ try {
         $savedCycles = Get-PlaylistProp $state 'EpisodeCycles'
         $cycleShowKeys = @(@($state.BaseQueue) + @($stateMissing) | Where-Object { $_ -and $_.Type -eq 'episode' -and [string](Get-PlaylistProp $savedCycles ([string]$_.Identity) '') -eq [string]$cycleNumber } | ForEach-Object { [string]$_.ShowKey })
         $cycleShowIds = @($shows | Where-Object { [string]$_.Key -in $cycleShowKeys } | ForEach-Object Identity)
-        $newRounds = Get-PlaylistRounds -CycleShowIds $cycleShowIds -Shows $shows -Episodes $episodes -Original $original -Replacements @($script:PlaylistCfg.replacements) -TvStatus $status -Cursors $cursors -ActiveIds $activeIds -StartRound $cycleNumber -CycleConsumed $cycleConsumed -PreserveCursorIds $preserveCursorIds -QueueHistory @($state.BaseQueue)
+        $newRounds = Get-PlaylistRounds -CycleShowIds $cycleShowIds -Shows @($shows | Where-Object { $_.Identity -notin @($waitingShows | ForEach-Object Identity) }) -Episodes $episodes -Original $original -Replacements @($script:PlaylistCfg.replacements) -TvStatus $status -Cursors $cursors -ActiveIds $activeIds -StartRound $cycleNumber -CycleConsumed $cycleConsumed -PreserveCursorIds $preserveCursorIds -QueueHistory @($state.BaseQueue)
         foreach ($reason in $newRounds.Stop) { Add-PlaylistAlert ('round-shortage-' + $reason.Split(':')[0]) $reason }
         foreach ($change in $newRounds.Replacements) {
             if (Get-PlaylistProp $change 'NewSeries' $false) {

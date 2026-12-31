@@ -8,6 +8,7 @@
     "rotationSize":  25,
     "episodesPerMovie":  5,
     "cadenceBackfill":  true,
+    "startAtFirstEpisode":  [ ],
     "missingMediaLedgerPath":  "LIBRARY-MISSING-DETAILS.md",
     "downloadListPath":  "LIBRARY-MANAGER.html",
     "downloadSearchUrl":  "https://example.com/search?q={query}",
