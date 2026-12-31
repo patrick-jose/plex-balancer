@@ -542,7 +542,10 @@ IMDb scores come from OMDb; both Rotten Tomatoes scores, critics and public, com
 metadata service through the server's own Plex token. The site's icons are kept in the private
 `playlist-data/icons`; a missing one shows as text. Put a free key from omdbapi.com in
 `omdbApiKey` in the private config; without it the page simply has no scores. They are saved in
-`playlist-data/ratings.json`. Rotten Tomatoes has no scores for single episodes.
+`playlist-data/ratings.json` and asked for again after 30 days, or after 7 while a title has been out
+for less than 90 days. A title whose request fails waits 1 day, then 2, 4 and so on up to 30, without
+holding up the others. Three failures in a row stop the requests until the next run; so does a refused
+key or a used-up daily limit. Rotten Tomatoes has no scores for single episodes.
 Each score opens its page on that site; without an exact Rotten Tomatoes address, a search.
 
 **Shows to consider** comes from the Keep note "Séries": candidates, not a download list, so the

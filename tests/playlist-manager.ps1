@@ -1154,9 +1154,34 @@ $wantedTmp = Join-Path ([IO.Path]::GetTempPath()) ('wanted-movies-' + [guid]::Ne
     Assert-Equal 'scores saved without links are asked for once more' $script:omdbCalls.Count ($callsBefore + 1)
     $callsBefore = $script:omdbCalls.Count
     $broken = & $mk @('A', 'B'); $broken.Missing[0] | Add-Member ImdbId 'tt91'; $broken.Missing[1] | Add-Member ImdbId 'tt92'
+    # 2026-12-30: OMDb never answered for one movie, which blocked all later scores in every run.
+    $script:PlaylistScoreFailures = 0; $script:PlaylistScoreStop = ''
     $failure = Add-PlaylistRatings -Movies $broken.Missing -CachePath $ratingPath -ApiKey 'k'
-    Assert-True 'one failed score request stops the rest of the run' ($failure -match 'OMDb' -and $script:omdbCalls.Count -eq $callsBefore + 1)
-    Assert-Equal 'a failure keeps the saved scores' @(([IO.File]::ReadAllText($ratingPath) | ConvertFrom-Json).PSObject.Properties).Count 3
+    Assert-True 'one failed score request does not stop the others' ($failure -match 'OMDb' -and $script:omdbCalls.Count -eq $callsBefore + 2)
+    $failure = Add-PlaylistRatings -Movies $broken.Missing -CachePath $ratingPath -ApiKey 'k'
+    Assert-True 'a title that failed is not asked for again in the next run' (-not $failure -and $script:omdbCalls.Count -eq $callsBefore + 2)
+    $after = [IO.File]::ReadAllText($ratingPath) | ConvertFrom-Json
+    Assert-Equal 'a failure keeps the saved scores' "$($after.tt1.Imdb) $($after.tt2.Imdb)" '7.4 7.4'
+    $after.tt91.RetryAt = (Get-Date).AddMinutes(-1).ToString('o'); Write-PlaylistJson -Path $ratingPath -Value $after
+    $script:PlaylistScoreFailures = 0
+    [void](Add-PlaylistRatings -Movies $broken.Missing -CachePath $ratingPath -ApiKey 'k')
+    $after = [IO.File]::ReadAllText($ratingPath) | ConvertFrom-Json
+    Assert-True 'a title that fails again waits longer' ($after.tt91.Failures -eq 2 -and ([datetime]$after.tt91.RetryAt) -gt (Get-Date).AddDays(1.5))
+    $callsBefore = $script:omdbCalls.Count; $script:PlaylistScoreFailures = 0
+    $down = & $mk @('C', 'D', 'E', 'F'); for ($i = 0; $i -lt 4; $i++) { $down.Missing[$i] | Add-Member ImdbId "tt93$i" }
+    [void](Add-PlaylistRatings -Movies $down.Missing -CachePath $ratingPath -ApiKey 'k')
+    [void](Add-PlaylistRatings -Movies $down.Missing -CachePath $ratingPath -ApiKey 'k')
+    Assert-Equal 'three failures in a row stop the requests of the whole run' $script:omdbCalls.Count ($callsBefore + 3)
+    $script:PlaylistScoreFailures = 0; $script:PlaylistScoreStop = ''
+    # Saved 10 days ago: only a title that came out recently is asked for again.
+    $ageCache = @{}
+    foreach ($id in 'tt51', 'tt52', 'tt53') { $ageCache[$id] = [pscustomobject]@{ Imdb=$(if ($id -eq 'tt53') { '7.0' } else { '' }); Rotten=''; Audience=''; ImdbId=$id; RottenUrl=''; At=(Get-Date).AddDays(-10).ToString('o') } }
+    $callsBefore = $script:omdbCalls.Count
+    [void](Get-PlaylistRating -ImdbId 'tt51' -ReleaseDate '2001-01-01' -Cache $ageCache -ApiKey 'k')
+    [void](Get-PlaylistRating -ImdbId 'tt53' -Show -Cache $ageCache -ApiKey 'k')
+    Assert-Equal 'an old title without a score, and a rated show without a date, wait 30 days' $script:omdbCalls.Count $callsBefore
+    [void](Get-PlaylistRating -ImdbId 'tt52' -ReleaseDate (Get-Date).AddDays(-20).ToString('yyyy-MM-dd') -Cache $ageCache -ApiKey 'k')
+    Assert-Equal 'a recent title is asked for again after 7 days' $script:omdbCalls.Count ($callsBefore + 1)
     $foreign = & $mk @('Pulse', 'Zulu'); $foreign.Missing[0] | Add-Member Original 'Kairo <1>'
     Write-PlaylistDownloadList -Path $pagePath -Movies $foreign
     $page = [IO.File]::ReadAllText($pagePath)

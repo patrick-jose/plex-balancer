@@ -538,7 +538,13 @@ function Invoke-PlaylistOmdb {
     param([string]$Query, [string]$ApiKey)
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     try { return Invoke-RestMethod -Uri ("https://www.omdbapi.com/?$Query&apikey=" + [uri]::EscapeDataString($ApiKey)) -TimeoutSec 20 -ErrorAction Stop }
-    catch { throw 'OMDb request failed (check omdbApiKey or the daily limit); request URL suppressed.' }
+    catch {
+        # Never pass on the original error: it can hold the address, and with it the key.
+        $response = Get-PlaylistProp $_.Exception 'Response' $null
+        $code = if ($response) { [int]$response.StatusCode } else { 0 }
+        if ($code -eq 401) { throw 'OMDb refused the request: check omdbApiKey, or the daily limit is used up.' }
+        throw "OMDb request failed ($(if ($code) { "HTTP $code" } else { 'no answer' }))."
+    }
 }
 
 function Invoke-PlaylistPlexScores {
@@ -550,22 +556,30 @@ function Invoke-PlaylistPlexScores {
     catch { throw 'Plex metadata request failed; Rotten Tomatoes scores were not updated.' }
 }
 
+# Failed score requests in a row, and why the rest of this run asks for no more.
+$script:PlaylistScoreFailures = 0
+$script:PlaylistScoreStop = ''
+
 function Get-PlaylistRating {
     # IMDb scores through OMDb, Rotten Tomatoes ones (critics and public) through Plex. Saved, because the free key allows
-    # 1000 requests a day: new or unrated titles are asked again after 2 days, others
-    # after 30. After one failure the rest of the run uses only what is saved.
+    # 1000 requests a day: titles out for 90 days are asked again after 30 days, rated or not, others after 7.
+    # OMDb never answers for some titles (2026-12-30). Such a title waits 1 day, then 2, 4 and so on up to 30,
+    # and the others go on. Three failures in a row, or a refused key, stop the requests of the whole run.
     param([string]$ImdbId, [int]$Season = 0, [int]$Episode = 0, [string]$ReleaseDate = '', [hashtable]$Cache, [string]$ApiKey, [switch]$Show)
     $none = [pscustomobject]@{ Imdb = ''; Rotten = ''; Audience = ''; ImdbId = ''; RottenUrl = ''; At = '' }
     if ($ImdbId -notmatch '^tt\d+$') { return $none }
     $key = if ($Episode) { "$ImdbId/$Season/$Episode" } else { $ImdbId }
     $saved = $Cache[$key]
     # Scores saved before the page linked to both sites are asked for again.
-    if ($saved -and $saved.PSObject.Properties['RottenUrl']) {
-        $settled = $saved.Imdb -and $ReleaseDate -and $ReleaseDate -lt (Get-Date).AddDays(-90).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-        $days = if ($settled) { 30 } else { 2 }
+    if ($saved -and $saved.PSObject.Properties['RottenUrl'] -and $saved.At) {
+        # The show of an episode comes without a date: a score is enough.
+        $settled = if ($ReleaseDate) { $ReleaseDate -lt (Get-Date).AddDays(-90).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } else { [bool]$saved.Imdb }
+        $days = if ($settled) { 30 } else { 7 }
         if ([datetime]$saved.At -gt (Get-Date).AddDays(-$days)) { return $saved }
     }
-    if (-not $ApiKey -or $Cache['failed']) { if ($saved) { return $saved } else { return $none } }
+    $retryAt = [string](Get-PlaylistProp $saved 'RetryAt' '')
+    if ($retryAt -and [datetime]$retryAt -gt (Get-Date)) { return $saved }
+    if (-not $ApiKey -or $script:PlaylistScoreStop) { if ($saved) { return $saved } else { return $none } }
     $query = "i=$ImdbId&tomatoes=true"
     if ($Episode) { $query += "&Season=$Season&Episode=$Episode" }
     try {
@@ -574,9 +588,26 @@ function Get-PlaylistRating {
         $match = if (-not $Episode) { (Invoke-PlaylistPlexScores -ImdbId $ImdbId -Show:$Show).SelectSingleNode('/MediaContainer/*[@guid]') }
     }
     catch {
-        $Cache['failed'] = $_.Exception.Message
-        if ($saved) { return $saved } else { return $none }
+        $reason = $_.Exception.Message
+        $kept = if ($saved) { $saved } else { $none }
+        if ($reason -like 'OMDb refused*') {
+            $script:PlaylistScoreStop = $reason; $Cache['failed'] = $reason
+            return $kept
+        }
+        $script:PlaylistScoreFailures++
+        $tries = [int](Get-PlaylistProp $saved 'Failures' 0) + 1
+        $wait = [math]::Min(30, [math]::Pow(2, [math]::Min($tries, 6) - 1))
+        $kept | Add-Member -NotePropertyName Failures -NotePropertyValue $tries -Force
+        $kept | Add-Member -NotePropertyName RetryAt -NotePropertyValue (Get-Date).AddDays($wait).ToString('o') -Force
+        $Cache[$key] = $kept
+        $Cache['failed'] = "No new scores for $key, asked again in $wait day(s): $reason"
+        if ($script:PlaylistScoreFailures -ge 3) {
+            $script:PlaylistScoreStop = $reason
+            $Cache['failed'] = "Three score requests failed in a row, the rest wait for the next run: $reason"
+        }
+        return $kept
     }
+    $script:PlaylistScoreFailures = 0
     $imdb = [string](Get-PlaylistProp $answer 'imdbRating' '')
     $rotten = [string](Get-PlaylistProp $answer 'Ratings' @() | Where-Object { $_.Source -eq 'Rotten Tomatoes' } | Select-Object -First 1 -ExpandProperty Value)
     # Plex gives them as 9.7 for 97%, and uses other sites when Rotten Tomatoes has none.
