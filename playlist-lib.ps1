@@ -3204,17 +3204,22 @@ function Set-PlaylistIntendedItems {
     if (-not $Desired.Count) { throw 'Refusing an empty managed playlist.' }
     if ($script:ManagedPlaylistId -eq $script:SourcePlaylistId) { throw 'Refusing to edit the original playlist.' }
     $ops = @(Get-PlaylistSyncOperations $Desired $Current)
-    foreach ($op in $ops) {
-        if ($op.Kind -eq 'remove') { [void](Invoke-PlaylistPlex ("/playlists/{0}/items/{1}" -f $script:ManagedPlaylistId, $op.Item.PlaylistItemId) 'Delete') }
-        elseif ($op.Kind -eq 'add') {
-            $server = (Invoke-PlaylistPlex '/identity').GetAttribute('machineIdentifier')
-            $uri = "server://$server/com.plexapp.plugins.library/library/metadata/$($op.Item.Key)"
-            [void](Invoke-PlaylistPlex ("/playlists/{0}/items?uri={1}" -f $script:ManagedPlaylistId, [uri]::EscapeDataString($uri)) 'Put')
-        }
+    foreach ($op in @($ops | Where-Object Kind -eq 'remove')) {
+        [void](Invoke-PlaylistPlex ("/playlists/{0}/items/{1}" -f $script:ManagedPlaylistId, $op.Item.PlaylistItemId) 'Delete')
     }
+    $toAdd = @{}; foreach ($op in @($ops | Where-Object Kind -eq 'add')) { $toAdd[[string]$op.Item.Identity] = $true }
     $actual = @(Read-ManagedItems $script:ManagedPlaylistId)
     if (@($actual.Identity | Select-Object -Unique).Count -ne $actual.Count) { throw 'Duplicate entries after update; durable intent retained.' }
     for ($i = 0; $i -lt $Desired.Count; $i++) {
+        # Plex only adds at the end. Each item is moved to its place before the next is added, or
+        # a whole new cycle would stand after the last film while the update runs.
+        if ($toAdd.ContainsKey([string]$Desired[$i].Identity)) {
+            $server = (Invoke-PlaylistPlex '/identity').GetAttribute('machineIdentifier')
+            $uri = "server://$server/com.plexapp.plugins.library/library/metadata/$($Desired[$i].Key)"
+            [void](Invoke-PlaylistPlex ("/playlists/{0}/items?uri={1}" -f $script:ManagedPlaylistId, [uri]::EscapeDataString($uri)) 'Put')
+            $actual = @(Read-ManagedItems $script:ManagedPlaylistId)
+            if (@($actual.Identity | Select-Object -Unique).Count -ne $actual.Count) { throw 'Duplicate entries after update; durable intent retained.' }
+        }
         $index = -1
         for ($j = $i; $j -lt $actual.Count; $j++) { if ($actual[$j].Identity -eq $Desired[$i].Identity) { $index = $j; break } }
         if ($index -lt 0) { throw 'An intended item is absent after adding; verification failed.' }

@@ -680,7 +680,9 @@ because choosing an arbitrary edition would be unsafe. The original manual
 playlist is never written.
 
 Every apply saves intent and snapshots BEFORE any mutation and verifies the full
-result afterward. If Plex returns success for an ineffective item move, the
+result afterward. Plex only adds at the end of a playlist, so each new item is moved to
+its place before the next is added: a new cycle never stands after the last film meanwhile.
+If Plex returns success for an ineffective item move, the
 manager can rebuild references inside the SAME managed playlist ID, using the
 saved ordered URI. This does not delete media or the playlist itself. A partial
 update can be retried from saved intent with `-Apply -RecoverOnly`.

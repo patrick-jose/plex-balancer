@@ -766,6 +766,12 @@ foreach ($position in @(61,108,231)) {
     Assert-Equal "sync restores the missing movie at position $position" $script:FakeItems[$position - 1].Identity $guardQueue[$position - 1].Identity
 }
 
+# 2026-12-30: 13 episodes stood after the last film, as a new cycle, until the moves reached them.
+$script:FakeItems = @($guardQueue | Where-Object Identity -notin @($guardQueue[180..184].Identity)); $script:FakeWrites = @()
+[void](Set-PlaylistIntendedItems -Desired $guardQueue -Current $script:FakeItems)
+Assert-Equal 'each new item is moved to its place before the next one is added' (@($script:FakeWrites | ForEach-Object { if ($_ -match '/move') { 'move' } else { 'add' } }) -join ',') (@(1..5 | ForEach-Object { 'add', 'move' }) -join ',')
+Assert-Equal 'new items added one at a time end in the intended order' ($script:FakeItems.Identity -join ',') ($guardQueue.Identity -join ',')
+
 # --- Shows to consider ---
 $showTmp = Join-Path ([IO.Path]::GetTempPath()) ('playlist-shows-' + [guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory $showTmp)
