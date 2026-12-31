@@ -1807,15 +1807,21 @@ function Get-PlaylistTvStatus {
                 if ([datetime]$e.air_date -le (Get-Date).Date) { $released += $entry } else { $future += $entry }
             }
         }
-        $localNumbers = @($local | ForEach-Object { [long]$_.Season * 10000 + $_.Episode })
-        $missing = @($released | Where-Object { $_.Number -ge $Anchor -and $_.Number -notin $localNumbers })
+        # Plex can number a season differently from TMDb: a Christmas special TMDb counts as
+        # an episode is a Plex special, and every later number moves by one. So an episode is
+        # recognised by its TMDb id, specials included. Its number counts only without one.
+        $releasedIds = @($released | ForEach-Object EpisodeId | Where-Object { $_ })
+        $localIds = @($Episodes | Where-Object { $_.ShowKey -eq $Show.Key } | ForEach-Object { Get-PlaylistProp $_ 'Ids' @() } | Where-Object { $_ -in $releasedIds })
+        $localNumbers = @($local | Where-Object { -not @(Get-PlaylistProp $_ 'Ids' @() | Where-Object { $_ -in $releasedIds }).Count } | ForEach-Object { [long]$_.Season * 10000 + $_.Episode })
+        $absent = @($released | Where-Object { $_.Number -notin $localNumbers -and (-not $_.EpisodeId -or $_.EpisodeId -notin $localIds) })
+        $missing = @($absent | Where-Object { $_.Number -ge $Anchor })
         # The download checklist must include aired episodes behind the rotation
         # cursor too. $Anchor advances with the cursor for retirement decisions;
         # $DownloadAnchor stays at the show's collection start.
         $downloadFrom = if ($DownloadAnchor) { $DownloadAnchor } else { $Anchor }
         $watched = @($WatchedEpisodeIds | Where-Object { $_ })
-        $downloadMissing = @($released | Where-Object {
-            $_.Number -ge $downloadFrom -and $_.Number -notin $localNumbers -and
+        $downloadMissing = @($absent | Where-Object {
+            $_.Number -ge $downloadFrom -and
             (-not $_.EpisodeId -or $_.EpisodeId -notin $watched)
         })
         $allNumbers = @($released.Number) + @($future.Number)

@@ -659,6 +659,18 @@ Assert-Equal 'behind-cursor download episodes keep their episode number' $tvBehi
 $tvWatched = Get-PlaylistTvStatus $behindShow @($behindLocal) 10003 10001 @('tmdb://982')
 Assert-Equal 'watched episode is not offered for download again' @($tvWatched.DownloadMissing).Count 1
 Assert-Equal 'unwatched behind-cursor episode remains downloadable' $tvWatched.DownloadMissing[0].Episode 1
+# Plex may number a season differently: TMDb's E2 a Plex special, so TMDb's E3 is Plex's E2.
+$shiftedLast = Media 'shifted-last' 'episode' 2 $behindShow.Key; $shiftedLast.Ids += 'tmdb://983'
+$plexSpecial = Media 'plex-special' 'episode' 17 $behindShow.Key; $plexSpecial.Season = 0; $plexSpecial.Ids += 'tmdb://982'
+$tvShifted = Get-PlaylistTvStatus $behindShow @($shiftedLast, $plexSpecial) 10001 10001
+Assert-Equal 'an episode Plex numbers differently is not missing' (@($tvShifted.DownloadMissing | ForEach-Object Episode) -join ',') '1'
+Assert-Equal 'planning sees the same gap' (@($tvShifted.Missing | ForEach-Object Episode) -join ',') '1'
+$tvShifted = Get-PlaylistTvStatus $behindShow @($shiftedLast) 10001 10001
+Assert-Equal 'a shifted number never hides the episode it replaces' (@($tvShifted.DownloadMissing | ForEach-Object Episode) -join ',') '1,2'
+$otherShow = Media 'other-show-episode' 'episode' 1 'another-show'; $otherShow.Ids += 'tmdb://981'
+$foreignId = Media 'foreign-id' 'episode' 1 $behindShow.Key; $foreignId.Ids += 'tmdb://555'
+Assert-Equal 'an episode of another show does not count' (@((Get-PlaylistTvStatus $behindShow @($otherShow) 10001 10001).Missing).Count) 3
+Assert-Equal 'an id TMDb does not list falls back to the number' (@((Get-PlaylistTvStatus $behindShow @($foreignId) 10001 10001).Missing | ForEach-Object Episode) -join ',') '2,3'
 # Finishing a show must not list the seasons watched before it was in Plex.
 $seenLocal = Media 'seen-episode' 'episode' 2 $behindShow.Key; $seenLocal.Watched = $true
 Assert-Equal 'the download list starts at the first unwatched episode' (Get-PlaylistCollectionStart $behindShow @($seenLocal, $behindLocal) @($seenLocal)) 10003
